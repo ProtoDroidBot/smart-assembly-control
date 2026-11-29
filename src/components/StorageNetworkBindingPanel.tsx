@@ -1,10 +1,14 @@
 import { useEffect, useId, useRef, useState } from "react";
+import type { NetworkBindingShortcut } from "../assembly/routes.ts";
 import type { AssemblyConfig } from "../assembly/types.ts";
 import { createEnergyClient, EnergyApiError } from "../energy/client.ts";
 import type { EnergySession } from "../energy/client.ts";
 import {
   canExecuteStorageBinding,
   createStorageBindingClient,
+  DELINK_FROM_NETWORK,
+  findNetworkBindingShortcutCandidate,
+  LINK_TO_NETWORK,
   readStorageBindingPending,
   storageBindingPendingFinished,
   storageBindingRecoveryKey,
@@ -39,6 +43,7 @@ interface Props {
   disabled: boolean;
   visible?: boolean;
   selection?: StorageBindingSelection | null;
+  bindingShortcut?: NetworkBindingShortcut | null;
   session?: EnergySession | null;
   onSessionChange?: (session: EnergySession | null) => void;
   assertWalletCurrent?: () => void;
@@ -59,11 +64,8 @@ const operationLabels: Record<StorageBindingOperation["status"], string> = {
 const open = (operation: StorageBindingOperation) =>
   operation.status === "awaiting_approval" || operation.status === "prepared";
 
-const usesPowerLabel = (kind?: BindingAssemblyKind) =>
-  kind === "gate" || kind === "industry";
-
 const bindingActionLabel = (operation: StorageBindingOperation) =>
-  `${operation.destinationNodeID === null ? "Delink" : "Relink"}${usesPowerLabel(operation.assemblyKind) ? " power" : ""}`;
+  operation.destinationNodeID === null ? DELINK_FROM_NETWORK : LINK_TO_NETWORK;
 
 const assemblyLabels: Record<BindingAssemblyKind, string> = {
   storage_unit: "Storage Unit",
@@ -76,8 +78,7 @@ const assemblyLabel = (kind?: BindingAssemblyKind) =>
   assemblyLabels[kind ?? "storage_unit"];
 
 function bindingTitle(operation: StorageBindingOperation) {
-  const assembly = `${assemblyLabel(operation.assemblyKind)} #${operation.assemblyID}`;
-  return `${bindingActionLabel(operation)}${usesPowerLabel(operation.assemblyKind) ? " for" : ""} ${assembly}`;
+  return `${bindingActionLabel(operation)} · ${assemblyLabel(operation.assemblyKind)} #${operation.assemblyID}`;
 }
 
 const nodeName = (id: number | null) =>
@@ -103,6 +104,7 @@ export function StorageNetworkBindingPanel({
   disabled,
   visible = true,
   selection,
+  bindingShortcut = null,
   session: sharedSession,
   onSessionChange,
   assertWalletCurrent,
@@ -128,6 +130,7 @@ export function StorageNetworkBindingPanel({
   } | null>(null);
   const [assemblyID, setAssemblyID] = useState("");
   const [target, setTarget] = useState("");
+  const [browseBindings, setBrowseBindings] = useState(false);
   const [pending, setPending] = useState<StorageBindingPending | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -145,16 +148,23 @@ export function StorageNetworkBindingPanel({
   active.current.wallet = wallet;
   active.current.config = config;
   active.current.onBindingConfirmed = onBindingConfirmed;
-  const selectedAssembly = candidates?.assemblies.find(
+  const shortcut = browseBindings ? null : bindingShortcut;
+  const guidedDelink = shortcut?.action === "delink";
+  const guidedLink = shortcut?.action === "link";
+  const shortcutLabel = guidedLink ? LINK_TO_NETWORK : DELINK_FROM_NETWORK;
+  const shortcutCandidate = shortcut
+    ? findNetworkBindingShortcutCandidate(candidates, session, shortcut, nextCandidateRead.current, now)
+    : null;
+  const selectedAssembly = shortcut ? shortcutCandidate : candidates?.assemblies.find(
     (candidate) => String(candidate.assemblyID) === assemblyID,
   );
-  const showPowerLabel = usesPowerLabel(selectedAssembly?.assemblyKind);
+  const chosenTarget = guidedDelink ? (shortcutCandidate ? "detach" : "") : target;
   const sourceNode = selectedAssembly?.sourceNode ?? null;
-  const targetNode = selectedAssembly?.destinations.find(
-    (candidate) => String(candidate.nodeID) === target,
+  const targetNode = chosenTarget === "detach" ? undefined : selectedAssembly?.destinations.find(
+    (candidate) => String(candidate.nodeID) === chosenTarget,
   );
   const requestValid =
-    !!selectedAssembly && (target === "detach" ? !!sourceNode : !!targetNode);
+    !!selectedAssembly && (chosenTarget === "detach" ? !!sourceNode : !!targetNode);
   const existingRequest =
     requestValid &&
     operations?.find(
@@ -205,14 +215,19 @@ export function StorageNetworkBindingPanel({
     }
   }, [config, wallet]);
 
-  const preselectedAssemblyID = selection?.assemblyID;
-  const selectedDestination = selection?.destinationNodeID;
+  const shortcutAction = bindingShortcut?.action;
+  const shortcutAssemblyID = bindingShortcut?.assemblyID;
+  const preselectedAssemblyID = shortcutAction ? undefined : selection?.assemblyID;
+  const selectedDestination = shortcutAction ? undefined : selection?.destinationNodeID;
   useEffect(() => {
-    if (preselectedAssemblyID) {
+    if (shortcutAction) {
+      setAssemblyID("");
+      setTarget("");
+    } else if (preselectedAssemblyID) {
       setAssemblyID(String(preselectedAssemblyID));
       setTarget(selectedDestination ? String(selectedDestination) : "");
     }
-  }, [preselectedAssemblyID, selectedDestination, wallet]);
+  }, [shortcutAction, shortcutAssemblyID, preselectedAssemblyID, selectedDestination, wallet]);
 
   useEffect(() => {
     if (!visible || !session) return;
@@ -253,13 +268,8 @@ export function StorageNetworkBindingPanel({
         if (available) {
           nextCandidateRead.current = Date.now() + CANDIDATE_REFRESH_MS;
           setCandidates(available);
-          setAssemblyID(
-            (value) =>
-              value ||
-              (available.assemblies.length === 1
-                ? String(available.assemblies[0].assemblyID)
-                : ""),
-          );
+          if (!shortcutAction && available.assemblies.length === 1)
+            setAssemblyID((value) => value || String(available.assemblies[0].assemblyID));
         }
         setReview(detail ? { operation: detail, checkedAt: Date.now() } : null);
         const previous =
@@ -301,7 +311,7 @@ export function StorageNetworkBindingPanel({
       cancelled = true;
       clearInterval(timer);
     };
-  }, [config, disabled, selectedID, session, visible, wallet]);
+  }, [config, disabled, selectedID, session, shortcutAction, visible, wallet]);
 
   function writeSession(value: EnergySession | null) {
     if (sharedSession === undefined) setLocalSession(value);
@@ -426,8 +436,8 @@ export function StorageNetworkBindingPanel({
         setCandidates(available);
         nextCandidateRead.current = Date.now() + CANDIDATE_REFRESH_MS;
         setOperations(list);
-        if (!assemblyID && available.assemblies.length === 1)
-          setAssemblyID(String(available.assemblies[0].assemblyID));
+        if (!shortcutAction && available.assemblies.length === 1)
+          setAssemblyID((value) => value || String(available.assemblies[0].assemblyID));
         const selected = list.find(
           (operation) => operation.operationID === selectedID,
         );
@@ -442,6 +452,8 @@ export function StorageNetworkBindingPanel({
 
   function makeRequest() {
     if (!selectedAssembly || !requestValid || pending || locked.current) return;
+    const candidateValidUntil = nextCandidateRead.current;
+    if (shortcut && !findNetworkBindingShortcutCandidate(candidates, session, shortcut, candidateValidUntil)) return;
     if (existingRequest) {
       void run("Checking binding approvals", async ({ session }) => {
         await accept(
@@ -469,6 +481,9 @@ export function StorageNetworkBindingPanel({
           };
     requestDraft.current = terms;
     void run("Sending binding request", async ({ session }) => {
+      if (shortcut && !findNetworkBindingShortcutCandidate(candidates, session, shortcut, candidateValidUntil)) {
+        throw new Error(`Refresh bindings to verify this ${shortcutLabel} request again.`);
+      }
       await accept(await bindings.request(session, terms));
       requestDraft.current = null;
       setNotice("Binding request sent to the affected Network Node owners.");
@@ -518,6 +533,25 @@ export function StorageNetworkBindingPanel({
           Connect your game character’s wallet to request changes or review
           approvals.
         </p>
+      )}
+      {shortcut && (
+        <div className="energy-toolbar">
+          {shortcut.assemblyID === null ? (
+            <p role="status">{shortcutLabel} is unavailable for this shortcut.</p>
+          ) : !candidates ? (
+            <p>Load bindings to review {shortcutLabel} for assembly #{shortcut.assemblyID}.</p>
+          ) : !shortcutCandidate ? (
+            <p role="status">
+              {shortcutLabel} is unavailable for assembly #{shortcut.assemblyID}.{" "}
+              {guidedLink
+                ? "A detached assembly and an eligible nearby Network Node are required."
+                : "A current eligible Network Node binding is required."}
+            </p>
+          ) : null}
+          <button disabled={walletBusy} onClick={() => setBrowseBindings(true)}>
+            Browse assembly bindings
+          </button>
+        </div>
       )}
       {error && (
         <p className="energy-error" role="alert">
@@ -569,8 +603,8 @@ export function StorageNetworkBindingPanel({
               <label>
                 Assembly
                 <select
-                  value={selectedAssembly ? assemblyID : ""}
-                  disabled={walletBusy || !!pending}
+                  value={selectedAssembly?.assemblyID ?? ""}
+                  disabled={!!shortcut || walletBusy || !!pending}
                   onChange={(event) => {
                     setAssemblyID(event.target.value);
                     setTarget("");
@@ -589,27 +623,23 @@ export function StorageNetworkBindingPanel({
                 </select>
               </label>
               <label>
-                Change
+                {guidedLink ? "Destination Network Node" : "Change"}
                 <select
                   value={
-                    (target === "detach" && sourceNode) || targetNode
-                      ? target
+                    (chosenTarget === "detach" && sourceNode) || targetNode
+                      ? chosenTarget
                       : ""
                   }
-                  disabled={walletBusy || !selectedAssembly || !!pending}
+                  disabled={guidedDelink || walletBusy || !selectedAssembly || !!pending}
                   onChange={(event) => setTarget(event.target.value)}
                 >
-                  <option value="">Select a change</option>
+                  <option value="">{guidedLink ? "Select a Network Node" : "Select a change"}</option>
                   {sourceNode && (
-                    <option value="detach">
-                      {showPowerLabel ? "Delink power" : "Delink"}{" "}
-                      from {sourceNode.name}
-                    </option>
+                    <option value="detach">{DELINK_FROM_NETWORK}</option>
                   )}
-                  {selectedAssembly?.destinations.map((node) => (
+                  {!guidedDelink && selectedAssembly?.destinations.map((node) => (
                     <option key={node.nodeID} value={node.nodeID}>
-                      {showPowerLabel ? "Relink power" : "Relink"}{" "}
-                      to {node.name} · #{node.nodeID} ·{" "}
+                      {LINK_TO_NETWORK} · {node.name} · #{node.nodeID} ·{" "}
                       {(node.distanceMeters / 1000).toLocaleString(undefined, {
                         maximumFractionDigits: 2,
                       })}{" "}
@@ -626,18 +656,18 @@ export function StorageNetworkBindingPanel({
               </button>
               {selectedAssembly && (
                 <small>
-                  {showPowerLabel ? "Current power binding" : "Current binding"}{" "}
+                  Current Network Node{" "}
                   {sourceNode
                     ? `${sourceNode.name} · #${sourceNode.nodeID}`
                     : "Detached"}
                 </small>
               )}
             </form>
-          ) : (
+          ) : !shortcut ? (
             <p className="storage-empty">
               This character has no eligible offline assemblies in the current system.
             </p>
-          )}
+          ) : null}
         </>
       )}
       {operations && (
@@ -660,7 +690,7 @@ export function StorageNetworkBindingPanel({
                   <button
                     disabled={walletBusy}
                     aria-pressed={selectedID === operation.operationID}
-                    aria-label={`Review ${bindingActionLabel(operation).toLowerCase()} request for ${assemblyLabel(operation.assemblyKind)} ${operation.assemblyID}`}
+                    aria-label={`Review ${bindingActionLabel(operation)} request for ${assemblyLabel(operation.assemblyKind)} ${operation.assemblyID}`}
                     onClick={() => {
                       setReview(null);
                       setSelectedID(operation.operationID);
@@ -859,7 +889,7 @@ export function StorageNetworkBindingPanel({
                     );
                   }}
                 >
-                  Apply {bindingActionLabel(selected).toLowerCase()}
+                  Apply {bindingActionLabel(selected)}
                 </button>
                 <button
                   disabled={walletBusy || !!pending}

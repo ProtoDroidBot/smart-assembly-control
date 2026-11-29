@@ -31,7 +31,7 @@ import { StoragePanel } from "./components/StoragePanel.tsx";
 import { EnergyGridPanel } from "./components/EnergyGridPanel.tsx";
 import { StorageNetworkBindingPanel } from "./components/StorageNetworkBindingPanel.tsx";
 import type { EnergySession } from "./energy/client.ts";
-import { isBindingAssemblyKind } from "./energy/storageBindings.ts";
+import { DELINK_FROM_NETWORK, isBindingAssemblyKind, LINK_TO_NETWORK } from "./energy/storageBindings.ts";
 import { RemoteScanningPanel } from "./components/RemoteScanningPanel.tsx";
 import { FuelMonitorPanel } from "./components/FuelMonitorPanel.tsx";
 import { GatePanel } from "./components/GatePanel.tsx";
@@ -52,6 +52,7 @@ import {
   assemblySelection,
   assemblyView,
   assemblyViewUrl,
+  readNetworkBindingShortcut,
 } from "./assembly/routes.ts";
 import type { AssemblyView } from "./assembly/routes.ts";
 
@@ -915,6 +916,9 @@ function App({
     /^[1-9]\d*$/.test(assembly.itemId ?? "") && Number.isSafeInteger(Number(assembly.itemId))
     ? { assemblyID: Number(assembly.itemId), label: assembly.name }
     : null;
+  const bindingShortcut = tab === "network"
+    ? readNetworkBindingShortcut(selection, config.defaultTenant || "dev")
+    : null;
   async function refreshBindingTopology() {
     setBindingRefreshRevision(value => value + 1);
     if (!assembly) return;
@@ -1603,7 +1607,7 @@ function App({
             {tab === "network" && config.network === "localnet" && (
               <div id="storage-bindings">
                 <StorageNetworkBindingPanel
-                  key={assembly?.id ?? "unselected"}
+                  key={bindingShortcut ? `${bindingShortcut.action}:${bindingShortcut.assemblyID}` : (assembly?.id ?? "unselected")}
                   config={config}
                   wallet={wallet}
                   session={topologySession}
@@ -1612,10 +1616,16 @@ function App({
                   visible
                   disabled={!configured || !!busy || !canReachNetwork}
                   selection={selectedBindingAssembly}
+                  bindingShortcut={bindingShortcut}
                   onBusyChange={setBusy}
                   onBindingConfirmed={refreshBindingTopology}
                 />
               </div>
+            )}
+            {config.network !== "localnet" && bindingShortcut && (
+              <p role="status">
+                {bindingShortcut.action === "link" ? LINK_TO_NETWORK : DELINK_FROM_NETWORK} is unavailable on this deployment.
+              </p>
             )}
             {tab === "network" &&
               !(

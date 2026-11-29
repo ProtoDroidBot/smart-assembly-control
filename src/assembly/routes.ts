@@ -37,6 +37,29 @@ export function assemblyInput(config: AssemblyConfig, params: URLSearchParams) {
   );
 }
 
+export interface NetworkBindingShortcut {
+  action: "link" | "delink";
+  assemblyID: number | null;
+}
+
+function isNetworkBindingShortcutAction(value: string): value is NetworkBindingShortcut["action"] {
+  return value === "link" || value === "delink";
+}
+
+export function readNetworkBindingShortcut(params: URLSearchParams, tenant: string): NetworkBindingShortcut | null {
+  const actions = params.getAll("bindingAction");
+  const action = actions.find(isNetworkBindingShortcutAction);
+  if (!action) return null;
+  const itemIDs = params.getAll("itemId");
+  const tenants = params.getAll("tenant");
+  if (actions.length !== 1 || itemIDs.length !== 1 || tenants.length > 1 ||
+      (tenants[0] ?? tenant) !== tenant ||
+      ["item_id", "objectId", "object_id"].some(key => params.has(key)) ||
+      !/^[1-9]\d*$/.test(itemIDs[0])) return { action, assemblyID: null };
+  const itemID = Number(itemIDs[0]);
+  return { action, assemblyID: Number.isSafeInteger(itemID) ? itemID : null };
+}
+
 /** Keep client context while replacing the assembly selection and its aliases. */
 export function assemblySelection(
   search: string,
@@ -46,6 +69,8 @@ export function assemblySelection(
   const params = new URLSearchParams(search);
   for (const key of ["objectId", "object_id", "itemId", "item_id"])
     params.delete(key);
+  if (params.getAll("bindingAction").some(isNetworkBindingShortcutAction))
+    params.delete("bindingAction");
   params.set("tenant", tenant);
   params.set(/^0x/i.test(input.trim()) ? "objectId" : "itemId", input.trim());
   return params;

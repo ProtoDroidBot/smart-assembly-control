@@ -3,9 +3,13 @@ import { SuiGrpcClient } from "@mysten/sui/grpc";
 import { Transaction } from "@mysten/sui/transactions";
 import { isValidTransactionDigest, normalizeStructTag, SUI_CLOCK_OBJECT_ID, toBase64 } from "@mysten/sui/utils";
 import { requireObjectId, resolveAssemblyId, worldTypeOrigin } from "../assembly/config.ts";
+import type { NetworkBindingShortcut } from "../assembly/routes.ts";
 import { ASSEMBLY_TYPES, type AssemblyConfig } from "../assembly/types.ts";
 import { TransactionSubmissionError, type WalletSession } from "../wallet.ts";
 import { createEnergyRequest, EnergyApiError, energyItemId, type EnergySession } from "./client.ts";
+
+export const DELINK_FROM_NETWORK = "Delink from Network";
+export const LINK_TO_NETWORK = "Link to Network";
 
 export type BindingAssemblyKind = "storage_unit" | "turret" | "gate" | "industry";
 
@@ -57,12 +61,35 @@ export interface StorageBindingCandidate {
   destinations: StorageBindingCandidateNode[];
 }
 
+type BindingAssemblyCandidate = StorageBindingCandidate & { assemblyKind: BindingAssemblyKind };
+
 export interface StorageBindingCandidates {
   characterID: number;
   storageUnits: StorageBindingCandidate[];
   turrets?: StorageBindingCandidate[];
   gates?: StorageBindingCandidate[];
   industryFacilities?: StorageBindingCandidate[];
+}
+
+export function findNetworkBindingShortcutCandidate(
+  candidates: { characterID: number; assemblies: BindingAssemblyCandidate[] } | null,
+  session: EnergySession | null,
+  shortcut: NetworkBindingShortcut,
+  validUntil: number,
+  now = Date.now(),
+) {
+  if (!candidates || !session || shortcut.assemblyID === null || candidates.characterID !== session.characterID ||
+      !(new Date(session.expiresAt).getTime() > now) || !(validUntil > now)) return null;
+  const matches = candidates.assemblies.filter(candidate => candidate.assemblyID === shortcut.assemblyID);
+  if (matches.length !== 1) return null;
+  const candidate = matches[0];
+  if (!isBindingAssemblyKind(candidate.assemblyKind)) return null;
+  if (shortcut.action === "link") {
+    return candidate.sourceNode === null && Array.isArray(candidate.destinations) && candidate.destinations.length > 0 &&
+      candidate.destinations.every(node => Number.isSafeInteger(node?.nodeID) && node.nodeID > 0) ? candidate : null;
+  }
+  const nodeID = candidate.sourceNode?.nodeID;
+  return typeof nodeID === "number" && Number.isSafeInteger(nodeID) && nodeID > 0 ? candidate : null;
 }
 
 type Submitted = { operationID: string; walletAddress: string; digest: string };
@@ -139,7 +166,7 @@ function endpoints(operation: StorageBindingTerms) {
 function operationTerms(terms: StorageBindingTerms): StorageBindingTerms {
   const sourceNodeID = terms.sourceNodeID === null ? null : itemID(terms.sourceNodeID);
   const destinationNodeID = terms.destinationNodeID === null ? null : itemID(terms.destinationNodeID);
-  if (sourceNodeID === destinationNodeID) throw new Error("Choose a different Network Node or choose Delink.");
+  if (sourceNodeID === destinationNodeID) throw new Error(`Choose a different Network Node or select ${DELINK_FROM_NETWORK}.`);
   if (terms.assemblyKind !== undefined && !isBindingAssemblyKind(terms.assemblyKind))
     throw new Error("Select a Storage Unit, Smart Turret, Smart Gate, or Smart Industry facility.");
   return { operationID: operationID(terms.operationID), assemblyID: itemID(terms.assemblyID),

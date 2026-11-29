@@ -5,7 +5,7 @@ import { Transaction } from "@mysten/sui/transactions";
 import { normalizeSuiAddress, SUI_CLOCK_OBJECT_ID, toBase64 } from "@mysten/sui/utils";
 import { configFromEnv, resolveAssemblyId } from "../src/assembly/config.ts";
 import {
-  canExecuteStorageBinding, createStorageBindingClient, readStorageBindingPending,
+  canExecuteStorageBinding, createStorageBindingClient, findNetworkBindingShortcutCandidate, readStorageBindingPending,
   type BindingAssemblyKind, type StorageBindingOperation, type StorageBindingPending, type StorageBindingWalletContext,
 } from "../src/energy/storageBindings.ts";
 import { TransactionSubmissionError } from "../src/wallet.ts";
@@ -104,7 +104,7 @@ async function preparedBinding(options: {
   wrongGrant?: boolean;
   kind?: BindingAssemblyKind;
   useStorageCap?: boolean;
-  delink?: boolean;
+  action?: "delink" | "link" | "relink";
   mutation?: string;
 } = {}) {
   const transaction = new Transaction();
@@ -115,7 +115,9 @@ async function preparedBinding(options: {
   const clock = shared(transaction, SUI_CLOCK_OBJECT_ID);
   const signerRegistry = shared(transaction, address(600));
   const typeArguments = [`${config.packageId}::${assemblyTypes[options.useStorageCap ? "storage_unit" : options.kind ?? "storage_unit"]}`];
-  const approvals = options.delink ? operation.approvals.slice(0, 1) : operation.approvals;
+  const action = options.action ?? "relink";
+  const approvals = action === "delink" ? operation.approvals.slice(0, 1)
+    : action === "link" ? operation.approvals.slice(1) : operation.approvals;
   const roles = approvals.map((entry, index) => {
     const node = shared(transaction, derive(entry.nodeID));
     const owner = shared(transaction, derive(entry.ownerID));
@@ -127,10 +129,10 @@ async function preparedBinding(options: {
   });
   const [cap, receipt] = transaction.moveCall({ target: `${config.packageId}::character::borrow_owner_cap`, typeArguments,
     arguments: [requester, receiving(transaction, address(699))] });
-  const mutation = options.mutation ?? (options.delink ? "delink_network_node" : "relink_network_node");
+  const mutation = options.mutation ?? `${action}_network_node`;
   transaction.moveCall({ target: scope(mutation), arguments: [
     storage, requester, cap, receipt, ...roles.map(role => role.node), ...roles.map(role => role.owner),
-    ...roles.map(role => role.approval), ...(options.delink ? [] : [shared(transaction, config.energyConfigId)]),
+    ...roles.map(role => role.approval), ...(action === "delink" ? [] : [shared(transaction, config.energyConfigId)]),
   ] });
   transaction.moveCall({ target: `${config.packageId}::character::return_owner_cap`, typeArguments, arguments: [requester, cap, receipt] });
   transaction.setSender(address(101));
@@ -187,6 +189,36 @@ test("the monitor identifies each candidate family and accepts older servers' ca
   ]);
 });
 
+for (const action of ["delink", "link"] as const) {
+  test(`a ${action} shortcut selects only the exact eligible candidate from a fresh character session`, () => {
+    const now = Date.now();
+    const session = context().session;
+    const availableUntil = now + 1_000;
+    const attached = { assemblyID: 201, name: "Assembly", assemblyKind: "industry" as const,
+      sourceNode: { nodeID: 301, name: "Source", ownerID: 102, distanceMeters: 1_000 },
+      destinations: [{ nodeID: 401, name: "Destination", ownerID: 103, distanceMeters: 2_000 }] };
+    const detached = { ...attached, sourceNode: null };
+    const selected = action === "link" ? detached : attached;
+    const unavailable = action === "link" ? attached : detached;
+    const elsewhere = { ...selected, assemblyID: 202 };
+    const shortcut = { action, assemblyID: 201 };
+    const candidates = { characterID: session.characterID, assemblies: [elsewhere, selected] };
+    const findCandidate = findNetworkBindingShortcutCandidate;
+    assert.equal(findCandidate(candidates, session, shortcut, availableUntil, now), selected);
+    assert.equal(findCandidate(candidates, null, shortcut, availableUntil, now), null);
+    assert.equal(findCandidate(candidates, session, { ...shortcut, assemblyID: null }, availableUntil, now), null);
+    assert.equal(findCandidate(candidates, session, { ...shortcut, assemblyID: 203 }, availableUntil, now), null);
+    assert.equal(findCandidate(candidates, session, shortcut, now, now), null);
+    assert.equal(findCandidate(candidates, { ...session, expiresAt: now }, shortcut, availableUntil, now), null);
+    assert.equal(findCandidate(candidates, { ...session, characterID: 102 }, shortcut, availableUntil, now), null);
+    assert.equal(findCandidate({ ...candidates, assemblies: [elsewhere, unavailable] }, session, shortcut, availableUntil, now), null);
+    assert.equal(findCandidate({ ...candidates, assemblies: [elsewhere, selected, selected] }, session, shortcut, availableUntil, now), null);
+    const withoutDestinations = { ...selected, destinations: [] };
+    const expected = action === "link" ? null : withoutDestinations;
+    assert.equal(findCandidate({ ...candidates, assemblies: [elsewhere, withoutDestinations] }, session, shortcut, availableUntil, now), expected);
+  });
+}
+
 test("binding click rechecks live server status before preparing or signing anything", async () => {
   const actor = context();
   const routes: string[] = [];
@@ -198,6 +230,31 @@ test("binding click rechecks live server status before preparing or signing anyt
   await assert.rejects(api.executeBinding(actor, operation), /Every affected Network Node owner/);
   assert.deepEqual(routes, [`/evejs/energy/storage-bindings/${operationID}/status`]);
   assert.equal(actor.signed, 0);
+});
+
+test("linking a detached assembly requires its selected destination owner's verified grant before prepare", async () => {
+  const actor = context();
+  const link = { ...operation, sourceNodeID: null, approvals: [operation.approvals[1]] };
+  const prepared = await preparedBinding({ action: "link" });
+  let status = { ...link, approvals: [{ ...operation.approvals[1], verified: false }] };
+  const calls: string[] = [];
+  const api = createStorageBindingClient(async (url, request) => {
+    const action = String(url).split("/").at(-1)!;
+    calls.push(action);
+    if (action === "status") return ok(status);
+    if (action === "prepare") return ok(prepared);
+    assert.equal(action, "submit");
+    assert.equal(JSON.parse(String(request?.body)).bytes, prepared.transactionBytes);
+    return ok({ ...link, status: "confirmed", digest: prepared.digest });
+  });
+  assert.equal(canExecuteStorageBinding(status, actor.session.characterID), false);
+  await assert.rejects(api.executeBinding(actor, link), /Every affected Network Node owner/);
+  assert.deepEqual(calls, ["status"]);
+  assert.equal(actor.signed, 0);
+  status = link;
+  assert.equal((await api.executeBinding(actor, link)).status, "confirmed");
+  assert.deepEqual(calls, ["status", "status", "prepare", "submit"]);
+  assert.equal(actor.signed, 1);
 });
 
 test("grant approval waits for a finalized checkpoint, then records the exact reviewed event", async () => {
@@ -452,7 +509,7 @@ for (const { kind, label, cap, wrongMutation } of powerBindingFamilies) {
   test(`${label} power delink accepts the source owner's finalized grant with OwnerCap<${cap}>`, async () => {
     const actor = context();
     const delink = { ...powerBinding, destinationNodeID: null, approvals: [operation.approvals[0]] };
-    const prepared = await preparedBinding({ kind, delink: true });
+    const prepared = await preparedBinding({ kind, action: "delink" });
     const api = createStorageBindingClient(async url => {
       const action = String(url).split("/").at(-1)!;
       if (action === "status") return ok(delink);
