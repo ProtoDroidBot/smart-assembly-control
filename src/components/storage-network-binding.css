@@ -1,0 +1,90 @@
+.storage-binding-panel {
+  margin-top: 20px;
+}
+
+.storage-binding-panel h3 {
+  margin-top: 22px;
+}
+
+.storage-binding-form,
+.storage-binding-summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+  align-items: end;
+  gap: 12px;
+}
+
+.storage-binding-form label {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.storage-binding-form select {
+  width: 100%;
+  min-height: 40px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  color: #e4e8de;
+  background: #141b14;
+}
+
+.storage-binding-form small {
+  grid-column: 1 / -1;
+  color: var(--muted);
+}
+
+.storage-binding-list {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.storage-binding-list > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(80px, auto) auto;
+  gap: 12px;
+  align-items: center;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+
+.storage-binding-list small,
+.storage-binding-summary dt {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.storage-binding-summary dd {
+  margin: 4px 0 0;
+}
+
+.storage-binding-review,
+.storage-binding-recovery {
+  border-top: 1px solid var(--line);
+  margin-top: 20px;
+}
+
+.storage-binding-recovery code,
+.storage-binding-digest {
+  display: block;
+  margin: 8px 0;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 680px) {
+  .storage-binding-form,
+  .storage-binding-summary,
+  .storage-binding-list > li {
+    grid-template-columns: 1fr;
+  }
+
+  .storage-binding-list button {
+    justify-self: start;
+  }
+}

@@ -5,6 +5,8 @@ import {
   createGateClient,
   GateApiError,
   gateLinkBlockReason,
+  gateRelocationPending,
+  gateRouteUnavailableMessage,
   METERS_PER_LIGHT_YEAR,
 } from "../gate/client.ts";
 import type { GateCandidate, GateSession, GateStatus } from "../gate/client.ts";
@@ -199,8 +201,9 @@ export function GatePanel({
     });
   }
   async function unlink() {
-    const destinationGateID = status?.gate.destinationGateID;
-    if (!destinationGateID || stale) return;
+    if (!status || stale || gateRelocationPending(status.gate) || gateRelocationPending(status.destination)) return;
+    const destinationGateID = status.gate.destinationGateID;
+    if (!destinationGateID) return;
     await run("Unlinking gates and syncing the blockchain", async () => {
       const authorized = await access();
       if (!current()) return;
@@ -224,6 +227,8 @@ export function GatePanel({
     targetName: string,
   ) {
     if (!onQueueTask || disabled || busy || !canAccess || !status || stale)
+      return;
+    if (action === "unlink" && (gateRelocationPending(status.gate) || gateRelocationPending(status.destination)))
       return;
     onQueueTask({
       title: `${action === "link" ? "Link" : "Unlink"} ${assembly.name}`,
@@ -356,6 +361,7 @@ export function GatePanel({
                   disabled ||
                   !!busy ||
                   !canAccess ||
+                  status.gate.routeUnavailableReason === "ASSEMBLY_RELOCATION_NOT_ANCHORED" ||
                   status.chain.status === "disabled"
                 }
                 onClick={() => void sync()}
@@ -378,17 +384,20 @@ export function GatePanel({
                     ? ` · ${typeName(status.destination.typeID)} · System ${status.destination.solarSystemID}`
                     : ""}
                 </small>
+                {status.gate.routeAvailable === false && (
+                  <small>{gateRouteUnavailableMessage(status.gate)}</small>
+                )}
               </div>
               <div className="gate-row-actions">
                 <button
-                  disabled={disabled || !!busy || stale || !canAccess}
+                  disabled={disabled || !!busy || stale || !canAccess || gateRelocationPending(status.gate) || gateRelocationPending(status.destination)}
                   onClick={() => void unlink()}
                 >
                   Unlink gates
                 </button>
                 {onQueueTask && (
                   <button
-                    disabled={disabled || !!busy || stale || !canAccess}
+                    disabled={disabled || !!busy || stale || !canAccess || gateRelocationPending(status.gate) || gateRelocationPending(status.destination)}
                     onClick={() =>
                       queue(
                         "unlink",

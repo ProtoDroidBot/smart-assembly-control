@@ -31,6 +31,9 @@ interface Props {
   assembly: AssemblySnapshot;
   config: AssemblyConfig;
   wallet: WalletSession | null;
+  session: EnergySession | null;
+  onSessionChange: (session: EnergySession | null) => void;
+  bindingRefreshRevision: number;
   disabled: boolean;
   visible: boolean;
   isOwner: boolean;
@@ -42,13 +45,15 @@ export function EnergyGridPanel({
   assembly,
   config,
   wallet,
+  session,
+  onSessionChange,
+  bindingRefreshRevision,
   disabled,
   visible,
   isOwner,
   onBusyChange,
   onQueueTask,
 }: Props) {
-  const [session, setSession] = useState<EnergySession | null>(null);
   const [grid, setGrid] = useState<EnergyGridStatus | null>(null);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -56,6 +61,7 @@ export function EnergyGridPanel({
   const [stale, setStale] = useState(false);
   const [updatedAt, setUpdatedAt] = useState("");
   const locked = useRef(false);
+  const lastBindingRefresh = useRef(bindingRefreshRevision);
   const active = useRef({ wallet, assemblyID: assembly.id, mounted: true });
   active.current.wallet = wallet;
   active.current.assemblyID = assembly.id;
@@ -85,7 +91,6 @@ export function EnergyGridPanel({
     };
   }, []);
   useEffect(() => {
-    setSession(null);
     setGrid(null);
     setError("");
     setNotice("");
@@ -96,19 +101,20 @@ export function EnergyGridPanel({
   useEffect(() => {
     if (!visible || !session || !grid || disabled || stale || !canAccess)
       return;
+    const authorized = session;
     let cancelled = false;
     let reading = false;
-    const timer = setInterval(() => {
+    function readGrid() {
       if (locked.current || reading) return;
-      if (new Date(session.expiresAt).getTime() <= Date.now()) {
+      if (new Date(authorized.expiresAt).getTime() <= Date.now()) {
         setStale(true);
-        setSession(null);
+        onSessionChange(null);
         setError("Energy grid access expired. Refresh the grid to reconnect.");
         return;
       }
       reading = true;
       void api
-        .status(itemID, session.token)
+        .status(itemID, authorized.token)
         .then((next) => {
           if (!cancelled) {
             setGrid(next);
@@ -120,18 +126,26 @@ export function EnergyGridPanel({
             setError(describe(cause));
             setStale(true);
             if (cause instanceof EnergyApiError && cause.status === 401)
-              setSession(null);
+              onSessionChange(null);
           }
         })
         .finally(() => {
           reading = false;
         });
-    }, 10000);
+    }
+    if (lastBindingRefresh.current !== bindingRefreshRevision) {
+      lastBindingRefresh.current = bindingRefreshRevision;
+      readGrid();
+    }
+    const timer = setInterval(readGrid, 10000);
     return () => {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [visible, session, grid, disabled, stale, canAccess, itemID]);
+  }, [
+    visible, session, grid, disabled, stale, canAccess, itemID,
+    bindingRefreshRevision, onSessionChange,
+  ]);
 
   function current() {
     return (
@@ -158,7 +172,7 @@ export function EnergyGridPanel({
     const next = await api.authenticate(wallet, config);
     if (!current())
       throw new Error("The wallet or network node changed. Reload the grid.");
-    setSession(next);
+    onSessionChange(next);
     return next;
   }
   async function run(label: string, operation: () => Promise<void>) {
@@ -174,7 +188,7 @@ export function EnergyGridPanel({
         setError(describe(cause));
         setStale(true);
         if (cause instanceof EnergyApiError && cause.status === 401)
-          setSession(null);
+          onSessionChange(null);
       }
     } finally {
       locked.current = false;
@@ -194,7 +208,7 @@ export function EnergyGridPanel({
     action: "connect" | "disconnect",
     target: GridAssembly,
   ) {
-    if (stale || state(target) !== "offline") return;
+    if (stale || !grid || gridConnectionBlockReason(target, action, grid.networkNodeID)) return;
     await run(
       `${action === "connect" ? "Connecting" : "Disconnecting"} ${target.name || "assembly"}`,
       async () => {
@@ -288,9 +302,12 @@ export function EnergyGridPanel({
                     <small>{amount(entry.energyRequired)} when online</small>
                   </td>
                   <td>
-                    <div className="gate-row-actions">
+                    {entry.storageBindingRequired ? (
+                      <a href="#storage-bindings">Assembly bindings</a>
+                    ) : (
+                      <div className="gate-row-actions">
                       <button
-                        disabled={disabled || !!busy || stale || !!reason}
+                        disabled={disabled || !!busy || stale || !canAccess || !!reason}
                         onClick={() => void change(action, entry)}
                       >
                         {action === "connect" ? "Connect" : "Disconnect"}
@@ -315,8 +332,9 @@ export function EnergyGridPanel({
                             : "Queue disconnection"}
                         </button>
                       )}
-                    </div>
-                    {reason && <small>{reason}</small>}
+                      </div>
+                    )}
+                    {reason && !entry.storageBindingRequired && <small>{reason}</small>}
                   </td>
                 </tr>
               );
@@ -332,9 +350,8 @@ export function EnergyGridPanel({
       <div className="section-kicker">NETWORK NODE / ENERGY GRID</div>
       <h2>Connected infrastructure.</h2>
       <p>
-        Connect completed assemblies within this node's radius. Online
-        assemblies draw energy according to their type. Take an assembly offline
-        before changing its connection.
+        Online assemblies draw energy according to their type. Take an assembly
+        offline before changing its connection.
       </p>
       <div className="energy-toolbar">
         <button

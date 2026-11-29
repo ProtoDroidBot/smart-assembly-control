@@ -18,6 +18,9 @@ export interface GateEntry {
   assemblyStatus: string | number;
   destinationGateID: number | null;
   rangeLightYears: number;
+  relocationPhase?: "anchored" | "unanchoring" | "unanchored" | "anchoring";
+  routeAvailable?: boolean;
+  routeUnavailableReason?: string | null;
 }
 
 export interface GateCandidate extends GateEntry {
@@ -64,6 +67,7 @@ export function gateItemId(value: string | number) {
 const eligibilityReasons: Record<string, string> = {
   ASSEMBLY_UNDER_CONSTRUCTION: "Finish constructing both gates",
   ASSEMBLY_ACTIVATING: "Wait for gate activation to finish",
+  ASSEMBLY_RELOCATION_NOT_ANCHORED: "Both gates must be anchored",
   SMART_GATE_MUST_BE_OFFLINE: "Take both gates offline before linking",
   SMART_GATE_SAME_SYSTEM: "Choose a gate in another solar system",
   SMART_GATE_ALREADY_LINKED: "One of these gates already has a destination",
@@ -74,6 +78,8 @@ const eligibilityReasons: Record<string, string> = {
 };
 
 export function gateLinkBlockReason(status: GateStatus, candidate: GateCandidate) {
+  if (gateRelocationPending(status.gate) || gateRelocationPending(candidate))
+    return eligibilityReasons.ASSEMBLY_RELOCATION_NOT_ANCHORED;
   if (status.gate.destinationGateID) return "Unlink the current destination first";
   if (status.chain.status !== "synced") return "Sync the gate with the blockchain before linking";
   if (candidate.itemID === status.gate.itemID) return "A gate cannot link to itself";
@@ -85,6 +91,21 @@ export function gateLinkBlockReason(status: GateStatus, candidate: GateCandidate
     return "Outside the configured link range";
   if (!candidate.eligible) return (candidate.reason && eligibilityReasons[candidate.reason]) || "This gate cannot be linked";
   return "";
+}
+
+export function gateRelocationPending(gate?: GateEntry | null) {
+  return Boolean(gate?.relocationPhase && gate.relocationPhase !== "anchored");
+}
+
+export function gateRouteUnavailableMessage(gate: GateEntry) {
+  if (gate.routeAvailable !== false) return "";
+  switch (gate.routeUnavailableReason) {
+    case "ASSEMBLY_RELOCATION_NOT_ANCHORED": return "Travel requires both gates to be anchored and within range.";
+    case "SMART_GATE_OFFLINE": return "This gate is offline.";
+    case "SMART_GATE_DESTINATION_OFFLINE": return "The destination gate is offline.";
+    case "SMART_TRAVEL_CHAIN_ROUTE_PENDING": return "The blockchain is checking the route from the current anchor locations.";
+    default: return eligibilityReasons[gate.routeUnavailableReason ?? ""] || "This link is unavailable for travel.";
+  }
 }
 
 export function validateGateStatus(status: GateStatus, gateID: string) {

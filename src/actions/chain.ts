@@ -309,6 +309,7 @@ export async function buildRemoteScanActionTransaction(
   const idBytes = uuidBytes(actionID);
   const payload: RemoteScanRequest = {
     operationKey: `sui-action/${actionID}`,
+    ...(input.scannerRelocationRevision ? { scannerRelocationRevision: input.scannerRelocationRevision } : {}),
     targetSystemID: input.targetSystemID,
     mode: input.mode,
     rangeJumps: input.rangeJumps,

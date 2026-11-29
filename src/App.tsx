@@ -29,6 +29,9 @@ import { createWalletConnection } from "./wallet-connection.ts";
 import { ConfirmDialog } from "./components/ConfirmDialog.tsx";
 import { StoragePanel } from "./components/StoragePanel.tsx";
 import { EnergyGridPanel } from "./components/EnergyGridPanel.tsx";
+import { StorageNetworkBindingPanel } from "./components/StorageNetworkBindingPanel.tsx";
+import type { EnergySession } from "./energy/client.ts";
+import { isBindingAssemblyKind } from "./energy/storageBindings.ts";
 import { RemoteScanningPanel } from "./components/RemoteScanningPanel.tsx";
 import { FuelMonitorPanel } from "./components/FuelMonitorPanel.tsx";
 import { GatePanel } from "./components/GatePanel.tsx";
@@ -236,6 +239,7 @@ function App({
   );
   const [queueProgress, setQueueProgress] = useState("");
   const [queueRevision, setQueueRevision] = useState(0);
+  const [bindingRefreshRevision, setBindingRefreshRevision] = useState(0);
   const busy =
     actionBusy ||
     industryBusy ||
@@ -262,6 +266,10 @@ function App({
   currentReview.current = review;
   const [activity, setActivity] = useState<Activity[]>([]);
   const [adminSession, setAdminSession] = useState<AdminSession | null>(null);
+  const [topologyAccess, setTopologyAccess] = useState<{
+    wallet: WalletSession;
+    session: EnergySession;
+  } | null>(null);
   const [adminRecovery, setAdminRecovery] =
     useState<SignedAdminTransaction | null>(null);
   const [recoveryError, setRecoveryError] = useState("");
@@ -279,6 +287,22 @@ function App({
   const lock = useRef(false);
   const configured = !!config.packageId && !initial.error;
   const canReachNetwork = config.network === "localnet" || connected;
+  const topologySession =
+    topologyAccess?.wallet === wallet ? topologyAccess.session : null;
+  const updateTopologySession = useCallback(
+    (session: EnergySession | null) => {
+      if (walletConnection.getSnapshot().wallet === wallet) {
+        setTopologyAccess(wallet && session ? { wallet, session } : null);
+      }
+    },
+    [wallet, walletConnection],
+  );
+  const assertTopologyWalletCurrent = useCallback(() => {
+    if (!mounted.current || !wallet ||
+        walletConnection.getSnapshot().wallet !== wallet) {
+      throw new Error("The connected wallet changed. Reload the binding requests.");
+    }
+  }, [wallet, walletConnection]);
 
   useEffect(() => {
     mounted.current = true;
@@ -294,6 +318,7 @@ function App({
   useEffect(() => {
     setReview(null);
     setAdminSession(null);
+    setTopologyAccess(null);
   }, [wallet]);
   useEffect(() => {
     setAdminRecovery(null);
@@ -884,6 +909,31 @@ function App({
     !!adminRecovery ||
     !!recoveryError;
   const status = assembly?.state || "unknown";
+  const usesBindingOnlyTopology = assembly?.kind === "storage_unit" || assembly?.kind === "turret";
+  const bindingKind = assembly?.kind === "assembly" ? "industry" : assembly?.kind;
+  const selectedBindingAssembly = assembly && isBindingAssemblyKind(bindingKind) &&
+    /^[1-9]\d*$/.test(assembly.itemId ?? "") && Number.isSafeInteger(Number(assembly.itemId))
+    ? { assemblyID: Number(assembly.itemId), label: assembly.name }
+    : null;
+  async function refreshBindingTopology() {
+    setBindingRefreshRevision(value => value + 1);
+    if (!assembly) return;
+    const selected = currentSelection.current;
+    const isCurrent = () => mounted.current && currentSelection.current === selected &&
+      walletConnection.getSnapshot().wallet === wallet;
+    try {
+      const latest = await readForReview(config, assembly.id);
+      if (isCurrent()) {
+        setAssembly(latest);
+        setStale(false);
+      }
+    } catch {
+      if (isCurrent()) {
+        setStale(true);
+        setError("The binding is confirmed. Refresh the assembly to see its latest topology.");
+      }
+    }
+  }
   let monitorAssemblyId: string | null = null;
   if (tab === "network" && configured) {
     try {
@@ -947,7 +997,7 @@ function App({
         </div>
       </header>
       <main>
-        {tab === "network" && (
+        {tab === "network" && !isBindingAssemblyKind(bindingKind) && (
           <FuelMonitorPanel
             key={monitorAssemblyId || "unselected"}
             assemblyId={monitorAssemblyId}
@@ -965,7 +1015,7 @@ function App({
                 : tab === "industry"
                   ? "Smart Industry status"
                   : tab === "gate"
-                    ? "Smart Gate links"
+                    ? "Smart Gate travel links"
                     : tab === "behaviour"
                       ? "Assembly behaviour"
                       : tab === "network"
@@ -983,7 +1033,7 @@ function App({
                 : tab === "industry"
                   ? "Follow production, blueprint selection, and inventory as requests reach this assembly."
                   : tab === "network"
-                    ? "Monitor fuel and inspect the node’s connected infrastructure."
+                    ? "Monitor fuel, inspect network connections, and review assembly bindings."
                     : tab === "scanning"
                       ? "Survey reachable solar systems for sites, resources, and aggregate entity signatures."
                       : tab === "scanResults"
@@ -1539,6 +1589,9 @@ function App({
                     assembly={assembly}
                     config={config}
                     wallet={wallet}
+                    session={topologySession}
+                    onSessionChange={updateTopologySession}
+                    bindingRefreshRevision={bindingRefreshRevision}
                     isOwner={isOwner}
                     visible={tab === "network"}
                     disabled={!configured || !!busy || !canReachNetwork}
@@ -1547,10 +1600,27 @@ function App({
                   />
                 </div>
               )}
+            {tab === "network" && config.network === "localnet" && (
+              <div id="storage-bindings">
+                <StorageNetworkBindingPanel
+                  key={assembly?.id ?? "unselected"}
+                  config={config}
+                  wallet={wallet}
+                  session={topologySession}
+                  onSessionChange={updateTopologySession}
+                  assertWalletCurrent={assertTopologyWalletCurrent}
+                  visible
+                  disabled={!configured || !!busy || !canReachNetwork}
+                  selection={selectedBindingAssembly}
+                  onBusyChange={setBusy}
+                  onBindingConfirmed={refreshBindingTopology}
+                />
+              </div>
+            )}
             {tab === "network" &&
               !(
-                assembly?.kind === "network_node" &&
-                config.network === "localnet"
+                config.network === "localnet" &&
+                (assembly?.kind === "network_node" || usesBindingOnlyTopology)
               ) && (
                 <section className="panel detail-panel">
                   <div className="section-kicker">NETWORK TOPOLOGY</div>

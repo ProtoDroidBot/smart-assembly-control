@@ -35,6 +35,12 @@ test("chain-anchored connections remain locked even when the assembly is offline
   assert.match(gridConnectionBlockReason({ ...entry, networkNodeID: 200 }, "connect", 100), /another node/);
 });
 
+test("Owner-approved binding rows cannot use a legacy grid action", () => {
+  const entry = { ...grid.connectedAssemblies[0], assemblyStatus: 1, storageBindingRequired: true };
+  assert.match(gridConnectionBlockReason(entry, "connect", 100), /Assembly bindings/);
+  assert.match(gridConnectionBlockReason(entry, "disconnect", 100), /Assembly bindings/);
+});
+
 test("energy authorization signs the empty challenge once and uses a separate session scope", async () => {
   const address = normalizeSuiAddress("0x99");
   const transaction = new Transaction();

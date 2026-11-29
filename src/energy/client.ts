@@ -19,6 +19,7 @@ export interface GridAssembly {
   energyUsed: number;
   distanceMeters?: number;
   networkNodeID?: number | null;
+  storageBindingRequired?: boolean;
   canDisconnect?: boolean;
   disconnectReason?: string | null;
 }
@@ -88,6 +89,7 @@ export interface ReachableSystem {
 
 export interface RemoteScanConfiguration {
   scannerSourceID: number;
+  scannerRelocationRevision?: number;
   scannerSourceClass: string;
   scannerProfileID: string;
   sourceSystemID: number;
@@ -107,6 +109,7 @@ export interface RemoteScanConfiguration {
 
 export interface RemoteScanRequest {
   operationKey: string;
+  scannerRelocationRevision?: number;
   targetSystemID: number;
   mode: RemoteScanMode;
   rangeJumps: number;
@@ -276,6 +279,7 @@ function scanId(value: string) {
 }
 
 export function gridConnectionBlockReason(entry: GridAssembly, action: "connect" | "disconnect", nodeID: number) {
+  if (entry.storageBindingRequired) return "Use Assembly bindings to collect Network Node owner approval";
   if (entry.networkNodeID && entry.networkNodeID !== nodeID) return "Connected to another node";
   if (entry.assemblyStatus !== 1) return "Take offline to change connection";
   if (action === "disconnect" && entry.canDisconnect === false)
@@ -320,8 +324,8 @@ export function validateEnergyGridStatus(status: EnergyGridStatus, nodeID: strin
   return status.radarAssemblies ? status : { ...status, radarAssemblies };
 }
 
-export function createEnergyClient(fetcher: typeof fetch = fetch, base = "/evejs/energy") {
-  async function request<T>(route: string, token: string | undefined, body: unknown): Promise<T> {
+export function createEnergyRequest(fetcher: typeof fetch = fetch, base = "/evejs/energy") {
+  return async function request<T>(route: string, token: string | undefined, body: unknown): Promise<T> {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 30000);
     try {
@@ -340,7 +344,11 @@ export function createEnergyClient(fetcher: typeof fetch = fetch, base = "/evejs
       if (error instanceof EnergyApiError) throw error;
       throw new EnergyApiError("The energy server could not be reached. Refresh the grid to check whether the connection changed before trying again.");
     } finally { clearTimeout(timeout); }
-  }
+  };
+}
+
+export function createEnergyClient(fetcher: typeof fetch = fetch, base = "/evejs/energy") {
+  const request = createEnergyRequest(fetcher, base);
   function route(nodeID: string, action: string) {
     return `/${energyItemId(nodeID)}/${action}`;
   }

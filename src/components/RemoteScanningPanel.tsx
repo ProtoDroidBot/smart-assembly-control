@@ -433,6 +433,7 @@ export function RemoteScanningPanel({
         throw new Error("The Network Node identity or owner changed. Refresh and queue the scan again.");
       const action = await buildRemoteScanActionTransaction(config, fresh, wallet.address, {
         targetSystemID: Number(targetSystemID),
+        scannerRelocationRevision: configuration.scannerRelocationRevision,
         mode,
         rangeJumps: configuration.selectedRangeJumps,
         layers,
