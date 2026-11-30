@@ -8,6 +8,8 @@ import {
   gridConnectionBlockReason,
 } from "../energy/client.ts";
 import type {
+  CreationGridResourcePreview,
+  CreationResourceReading,
   EnergyGridStatus,
   EnergySession,
   GridAssembly,
@@ -18,6 +20,7 @@ import { NetworkRadar } from "./NetworkRadar.tsx";
 const api = createEnergyClient();
 const amount = (value: number) =>
   value.toLocaleString(undefined, { maximumFractionDigits: 2 });
+const resourceAmount = new Intl.NumberFormat(undefined, { maximumFractionDigits: 6 });
 const describe = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 const state = (assembly: GridAssembly) =>
@@ -26,6 +29,56 @@ const state = (assembly: GridAssembly) =>
     : assembly.assemblyStatus === 1
       ? "offline"
       : "unknown";
+
+function creationReading(reading?: CreationResourceReading) {
+  if (reading?.status !== "available") return "Unavailable";
+  return (
+    <>
+      Power Grid {resourceAmount.format(reading.power_load_mw)} / {resourceAmount.format(reading.power_output_mw)} MW
+      <small>CPU {resourceAmount.format(reading.cpu_load_tf)} / {resourceAmount.format(reading.cpu_output_tf)} tf</small>
+    </>
+  );
+}
+
+function CreationResources({ preview, grid }: { preview: CreationGridResourcePreview; grid: EnergyGridStatus }) {
+  const names = new Map(grid.connectedAssemblies.map(member => [member.itemID, member.name]));
+  const rows = [
+    { itemID: grid.networkNodeID, name: "Network Node", preview: preview.node },
+    ...preview.members.map(member => ({ ...member, name: names.get(member.itemID) || `Assembly ${member.itemID}` })),
+  ];
+  return (
+    <div className="inventory-scroll">
+      <table className="inventory-table">
+        <caption>Creation resource preview for qualified fits</caption>
+        <thead>
+          <tr>
+            <th scope="col">Assembly</th>
+            <th scope="col">Fitted load / output</th>
+            <th scope="col">Current load / output</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(row => (
+            <tr key={row.itemID}>
+              <th scope="row">
+                <b>{row.name}</b>
+                <small>#{row.itemID}</small>
+              </th>
+              <td>{creationReading(row.preview)}</td>
+              <td>{creationReading(row.preview.status === "available" ? row.preview.live : undefined)}</td>
+            </tr>
+          ))}
+        </tbody>
+        <tfoot>
+          <tr>
+            <th scope="row" colSpan={2}>Current total for qualified fits</th>
+            <td>{creationReading(preview.live)}</td>
+          </tr>
+        </tfoot>
+      </table>
+    </div>
+  );
+}
 
 interface Props {
   assembly: AssemblySnapshot;
@@ -420,6 +473,9 @@ export function EnergyGridPanel({
               The network node is offline. Bring it online to supply energy to
               connected assemblies.
             </p>
+          )}
+          {canAccess && session && !stale && String(grid.networkNodeID) === itemID && grid.creationResourcePreview && (
+            <CreationResources preview={grid.creationResourcePreview} grid={grid} />
           )}
           <NetworkRadar
             contacts={grid.radarAssemblies}

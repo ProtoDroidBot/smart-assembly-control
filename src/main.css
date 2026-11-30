@@ -561,6 +561,10 @@ main {
 .control-note > span {
   color: #acc093;
 }
+.state-refresh-button {
+  margin-top: 12px;
+  font-size: 11px;
+}
 .connection-panel {
   padding: 21px 24px;
   margin-top: 18px;

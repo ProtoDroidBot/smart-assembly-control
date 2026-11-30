@@ -56,6 +56,27 @@ export interface RadarAssembly {
   } | null;
 }
 
+interface CreationResourceAmounts {
+  power_output_mw: number;
+  power_load_mw: number;
+  cpu_output_tf: number;
+  cpu_load_tf: number;
+}
+
+type UnavailableCreationResources = { status: "unavailable" };
+type AvailableCreationResources = { status: "available" } & CreationResourceAmounts;
+export type CreationResourceReading = AvailableCreationResources | UnavailableCreationResources;
+type CreationResourcePreview = (AvailableCreationResources & {
+  mode: "fitted";
+  live: CreationResourceReading;
+}) | UnavailableCreationResources;
+
+export interface CreationGridResourcePreview {
+  node: CreationResourcePreview;
+  members: { itemID: number; preview: CreationResourcePreview }[];
+  live: CreationResourceReading;
+}
+
 export interface EnergyGridStatus {
   networkNodeID: number;
   online: boolean;
@@ -68,6 +89,7 @@ export interface EnergyGridStatus {
   connectedAssemblies: GridAssembly[];
   nearbyAssemblies: GridAssembly[];
   radarAssemblies: RadarAssembly[];
+  creationResourcePreview?: CreationGridResourcePreview;
 }
 
 export type RemoteScanMode = "survey" | "deep";
@@ -287,10 +309,40 @@ export function gridConnectionBlockReason(entry: GridAssembly, action: "connect"
   return "";
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function validEnergy(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+function isCreationResourceReading(value: unknown): value is CreationResourceReading {
+  return isRecord(value) && (value.status === "unavailable" ||
+    (value.status === "available" && [value.power_output_mw, value.power_load_mw,
+      value.cpu_output_tf, value.cpu_load_tf].every(validEnergy)));
+}
+
+function isCreationResourcePreview(value: unknown): value is CreationResourcePreview {
+  return isRecord(value) && (value.status === "unavailable" ||
+    (value.mode === "fitted" && isCreationResourceReading(value.live) && isCreationResourceReading(value)));
+}
+
+function isCreationGridResourcePreview(value: unknown, connectedIDs: Set<number>): value is CreationGridResourcePreview {
+  if (!isRecord(value) || !isCreationResourcePreview(value.node) || !isCreationResourceReading(value.live) ||
+      !Array.isArray(value.members)) return false;
+  const seen = new Set<number>();
+  for (const member of value.members) {
+    if (!isRecord(member) || typeof member.itemID !== "number" || !connectedIDs.has(member.itemID) ||
+        seen.has(member.itemID) || !isCreationResourcePreview(member.preview)) return false;
+    seen.add(member.itemID);
+  }
+  return true;
+}
+
 export function validateEnergyGridStatus(status: EnergyGridStatus, nodeID: string): EnergyGridStatus {
   if (!status || String(status.networkNodeID) !== nodeID)
     throw new Error("The server returned a different network node. Refresh the grid.");
-  const validEnergy = (value: number) => Number.isFinite(value) && value >= 0;
   if (typeof status.online !== "boolean" || ![status.radiusMeters, status.maxEnergy, status.energyUsed, status.energyAvailable].every(validEnergy) ||
       !Array.isArray(status.connectedAssemblies) || !Array.isArray(status.nearbyAssemblies) ||
       (status.radarAssemblies !== undefined && !Array.isArray(status.radarAssemblies)))
@@ -321,7 +373,10 @@ export function validateEnergyGridStatus(status: EnergyGridStatus, nodeID: strin
         throw new Error("The server returned invalid Industry radar telemetry. Refresh the grid.");
     }
   }
-  return status.radarAssemblies ? status : { ...status, radarAssemblies };
+  const { creationResourcePreview, ...grid } = status;
+  const connectedIDs = new Set(status.connectedAssemblies.map(entry => entry.itemID));
+  return { ...grid, radarAssemblies,
+    ...(isCreationGridResourcePreview(creationResourcePreview, connectedIDs) ? { creationResourcePreview } : {}) };
 }
 
 export function createEnergyRequest(fetcher: typeof fetch = fetch, base = "/evejs/energy") {

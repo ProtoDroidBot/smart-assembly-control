@@ -5,7 +5,7 @@ import { normalizeSuiAddress, toBase64 } from "@mysten/sui/utils";
 import { configFromEnv } from "../src/assembly/config.ts";
 import { createEnergyClient, EnergyApiError, energyItemId, gridConnectionBlockReason, validateEnergyGridStatus } from "../src/energy/client.ts";
 import { filterRadarContacts, projectRadarContact } from "../src/energy/radar.ts";
-import type { EnergyGridStatus } from "../src/energy/client.ts";
+import type { CreationGridResourcePreview, EnergyGridStatus } from "../src/energy/client.ts";
 import type { WalletSession } from "../src/wallet.ts";
 
 const grid: EnergyGridStatus = {
@@ -127,6 +127,26 @@ test("energy grid accepts a legacy pre-radar response as an empty contact list",
   const legacy = { ...grid } as EnergyGridStatus & { radarAssemblies?: EnergyGridStatus["radarAssemblies"] };
   delete legacy.radarAssemblies;
   assert.deepEqual(validateEnergyGridStatus(legacy as EnergyGridStatus, "100").radarAssemblies, []);
+});
+
+test("optional Creation resource previews validate without disrupting stock energy status", () => {
+  const unavailable = { status: "unavailable" } as const;
+  const powered = { status: "available", power_output_mw: 15, power_load_mw: 1,
+    cpu_output_tf: 20, cpu_load_tf: 5 } as const;
+  const node = { ...powered, mode: "fitted", live: powered } as const;
+  const preview: CreationGridResourcePreview = { node, members: [{ itemID: 101, preview: unavailable }], live: unavailable };
+  const reading = { ...grid, creationResourcePreview: preview };
+  assert.deepEqual(validateEnergyGridStatus(reading, "100"), reading);
+  assert.deepEqual(validateEnergyGridStatus(grid, "100"), grid);
+
+  for (const creationResourcePreview of [
+    { ...preview, live: { ...powered, power_output_mw: Infinity } },
+    { ...preview, node: { ...node, live: { ...powered, cpu_load_tf: -1 } } },
+    { ...preview, members: [{ ...preview.members[0], itemID: 102 }] },
+    { ...preview, members: [...preview.members, ...preview.members] },
+  ]) {
+    assert.deepEqual(validateEnergyGridStatus({ ...grid, creationResourcePreview }, "100"), grid);
+  }
 });
 
 test("radar filters structure, network links, and active production independently", () => {

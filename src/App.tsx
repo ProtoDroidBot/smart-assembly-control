@@ -17,6 +17,7 @@ import {
 import type { AssemblyAction, AssemblySnapshot } from "./assembly/index.ts";
 import { TransactionSubmissionError } from "./wallet.ts";
 import {
+  AdminApiError,
   adminItemId,
   adminOperationFinished,
   adminRecoveryKey,
@@ -76,7 +77,7 @@ const featureLabels = {
   automation: "Automation",
 };
 const adminApi = createAdminClient();
-async function readForReview(
+async function readCurrentAssembly(
   config: Parameters<typeof loadAssembly>[0],
   id: string,
 ) {
@@ -89,7 +90,7 @@ async function readForReview(
           () =>
             reject(
               new Error(
-                "Reading the assembly timed out. Check the local Sui node and refresh before trying again.",
+                "Reading the assembly timed out. Check the Sui connection and refresh before trying again.",
               ),
             ),
           20000,
@@ -361,7 +362,7 @@ function App({
       setError("");
       setReview(null);
       try {
-        const snapshot = await loadAssembly(config, id);
+        const snapshot = await readCurrentAssembly(config, id);
         if (token === request.current) {
           setAssembly(snapshot);
           setStale(false);
@@ -462,22 +463,27 @@ function App({
     setBusy("Checking assembly");
     setError("");
     setNotice("");
+    let hasFreshState = false;
     try {
-      const fresh = await readForReview(config, assembly.id);
+      const fresh = await readCurrentAssembly(config, assembly.id);
       if (
         walletConnection.getSnapshot().wallet !== wallet ||
         currentSelection.current !== selected
       )
         return;
+      hasFreshState = true;
       setAssembly(fresh);
       setStale(false);
       validateAssemblyAction(config, fresh, action, wallet.address);
       if (config.network === "localnet") adminItemId(fresh, config);
       setReview({ action, snapshot: fresh });
     } catch (err) {
-      if (currentSelection.current !== selected) return;
+      if (
+        currentSelection.current !== selected ||
+        walletConnection.getSnapshot().wallet !== wallet
+      ) return;
       setError(message(err));
-      setStale(true);
+      setStale(!hasFreshState);
     } finally {
       lock.current = false;
       if (currentSelection.current === selected) setBusy("");
@@ -567,10 +573,12 @@ function App({
       currentSelection.current === selected &&
       walletConnection.getSnapshot().wallet === wallet;
     let operation: SignedAdminTransaction | undefined;
+    let hasFreshState = false;
+    let submissionStarted = false;
     setBusy("Awaiting wallet approval and confirmation");
     setError("");
     try {
-      const fresh = await readForReview(config, review.snapshot.id);
+      const fresh = await readCurrentAssembly(config, review.snapshot.id);
       if (currentSelection.current !== selected) return;
       if (
         currentReview.current !== review ||
@@ -580,6 +588,9 @@ function App({
           "The review was closed or your wallet changed. Review the action again.",
         );
       }
+      hasFreshState = true;
+      setAssembly(fresh);
+      setStale(false);
       if (
         fresh.state !== review.snapshot.state ||
         fresh.kind !== review.snapshot.kind ||
@@ -643,6 +654,7 @@ function App({
         sessionStorage.setItem(recoveryKey, JSON.stringify(operation));
         setAdminRecovery(operation);
         setBusy("Confirming the sponsored transaction and game state");
+        submissionStarted = true;
         result = await adminApi.execute(session.token, operation);
         sessionStorage.removeItem(recoveryKey);
         if (sameContext()) setAdminRecovery(null);
@@ -653,6 +665,7 @@ function App({
           review.action,
           wallet.address,
         );
+        submissionStarted = true;
         result = await wallet.signAndExecute(transaction, config);
       }
       setActivity((items) => [
@@ -671,7 +684,7 @@ function App({
       );
       setReview(null);
       try {
-        const updated = await loadAssembly(config, fresh.id);
+        const updated = await readCurrentAssembly(config, fresh.id);
         if (currentSelection.current !== selected) return;
         setAssembly(updated);
         setStale(false);
@@ -700,7 +713,10 @@ function App({
       if (sameContext()) {
         setError(message(err));
         setReview(null);
-        setStale(true);
+        const stateMayHaveChanged =
+          err instanceof AdminApiError &&
+          ["ASSEMBLY_STATE_CHANGED", "ASSEMBLY_STATE_PENDING", "ASSEMBLY_STATE_UNAVAILABLE"].includes(err.code);
+        setStale(!hasFreshState || submissionStarted || stateMayHaveChanged);
         setAdminSession(null);
       }
       if (err instanceof TransactionSubmissionError && err.digest)
@@ -926,7 +942,7 @@ function App({
     const isCurrent = () => mounted.current && currentSelection.current === selected &&
       walletConnection.getSnapshot().wallet === wallet;
     try {
-      const latest = await readForReview(config, assembly.id);
+      const latest = await readCurrentAssembly(config, assembly.id);
       if (isCurrent()) {
         setAssembly(latest);
         setStale(false);
@@ -1451,7 +1467,7 @@ function App({
                       (!assembly
                         ? "Load an assembly to enable state controls."
                         : stale
-                          ? "Refresh chain state before changing this assembly."
+                          ? error || "Refresh chain state before changing this assembly."
                           : !wallet
                             ? "Connect the owner’s wallet to manage this assembly."
                             : !isOwner
@@ -1460,6 +1476,15 @@ function App({
                                 ? "Approve each state change in your wallet. The game server pays gas."
                                 : "Every state change requires approval in your wallet.")}
                   </div>
+                  {assembly && stale && (
+                    <button
+                      className="state-refresh-button"
+                      disabled={!configured || !!busy || !canReachNetwork}
+                      onClick={() => void refresh(assembly.id)}
+                    >
+                      Refresh chain state
+                    </button>
+                  )}
                 </section>
                 <section className="panel connection-panel">
                   <div>

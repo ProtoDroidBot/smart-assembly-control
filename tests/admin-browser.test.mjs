@@ -182,6 +182,7 @@ for (const kind of ["assembly", "network_node"])
       let authChallenges = 0;
       let loseSubmission = 1;
       let online = false;
+      let chainReadUnavailable = false;
       const object = (
         objectId,
         type,
@@ -189,6 +190,8 @@ for (const kind of ["assembly", "network_node"])
         owner = { kind: "SHARED", version: "1" },
       ) => ({ objectId, digest, version: "1", objectType: type, owner, json: fields });
       const read = (objectId) => {
+        if (objectId === assembly.id && chainReadUnavailable)
+          throw new Error("Fixture chain state is temporarily unavailable.");
         if (objectId === assembly.id)
           return object(objectId, type, {
             owner_cap_id: assembly.ownerCapId,
@@ -498,6 +501,26 @@ for (const kind of ["assembly", "network_node"])
       await until(
         `${findButton("Bring online")} && !${findButton("Bring online")}.disabled`,
       );
+
+      if (kind === "network_node") {
+        online = true;
+        await evaluate(`${findButton("Bring online")}.click()`);
+        await until("document.body.innerText.includes('This assembly is already online.')");
+        await until(`${findButton("Take offline")} && !${findButton("Take offline")}.disabled`);
+        assert.equal(await evaluate("!!document.querySelector('.state-refresh-button')"), false);
+
+        chainReadUnavailable = true;
+        await evaluate(`${findButton("Take offline")}.click()`);
+        await until("document.querySelector('.operation-panel .state-refresh-button')?.matches(':enabled')");
+        assert.equal(await evaluate(`${findButton("Take offline")}.disabled`), true);
+
+        online = false;
+        chainReadUnavailable = false;
+        await evaluate("document.querySelector('.operation-panel .state-refresh-button').click()");
+        await until(`${findButton("Bring online")} && !${findButton("Bring online")}.disabled`);
+        assert.equal(await evaluate("!!document.querySelector('.state-refresh-button')"), false);
+      }
+
       await evaluate(`${findButton("Queue offline")}.click()`);
       await evaluate(`${findButton("Queue online")}.click()`);
       await until(
