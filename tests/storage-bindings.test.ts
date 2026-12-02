@@ -6,7 +6,7 @@ import { normalizeSuiAddress, SUI_CLOCK_OBJECT_ID, toBase64 } from "@mysten/sui/
 import { configFromEnv, resolveAssemblyId } from "../src/assembly/config.ts";
 import {
   canExecuteStorageBinding, createStorageBindingClient, findNetworkBindingShortcutCandidate, readStorageBindingPending,
-  type BindingAssemblyKind, type StorageBindingOperation, type StorageBindingPending, type StorageBindingWalletContext,
+  type BindingAssemblyKind, type StorageBindingCandidate, type StorageBindingOperation, type StorageBindingPending, type StorageBindingWalletContext,
 } from "../src/energy/storageBindings.ts";
 import { TransactionSubmissionError } from "../src/wallet.ts";
 
@@ -55,7 +55,7 @@ function receiving(transaction: Transaction, objectId: string) {
   return transaction.receivingRef({ objectId, version: "1", digest });
 }
 
-async function grantBytes(options: { wrongStorage?: boolean; kind?: BindingAssemblyKind } = {}) {
+async function grantBytes(options: { wrongStorage?: boolean; kind?: BindingAssemblyKind; additionalAttach?: boolean } = {}) {
   const transaction = new Transaction();
   const moveModule = assemblyTypes[options.kind ?? "storage_unit"].split("::")[0];
   const scope = (name: string) => `${config.packageId}::${moveModule}::${name}`;
@@ -65,7 +65,8 @@ async function grantBytes(options: { wrongStorage?: boolean; kind?: BindingAssem
   const destination = shared(transaction, derive(operation.destinationNodeID!));
   const requester = shared(transaction, derive(operation.requesterID));
   const owner = shared(transaction, derive(operation.approvals[0].ownerID));
-  const terms = transaction.moveCall({ target: scope("new_network_binding_change"), arguments: [
+  const constructor = options.additionalAttach === undefined ? "new_network_binding_change" : "new_additional_network_binding_change";
+  const terms = transaction.moveCall({ target: scope(constructor), arguments: [
     options.wrongStorage ? shared(transaction, derive(202)) : storage,
     requester, transaction.pure.vector("u8", operationBytes),
     transaction.moveCall({ target: "0x1::option::some", typeArguments: [endpointType], arguments: [
@@ -75,6 +76,7 @@ async function grantBytes(options: { wrongStorage?: boolean; kind?: BindingAssem
       transaction.moveCall({ target: scope("network_binding_endpoint"), arguments: [destination] }),
     ] }),
     transaction.pure.u64(operation.solarSystemID),
+    ...(options.additionalAttach === undefined ? [] : [transaction.pure.bool(options.additionalAttach)]),
   ] });
   transaction.moveCall({ target: scope("grant_network_binding_change"), arguments: [
     storage, source, owner, receiving(transaction, address(799)), terms, transaction.pure.u64(expiresAtMs), shared(transaction, SUI_CLOCK_OBJECT_ID),
@@ -82,7 +84,7 @@ async function grantBytes(options: { wrongStorage?: boolean; kind?: BindingAssem
   return toBase64(await transaction.build({ onlyTransactionKind: true }));
 }
 
-function grantEvent(options: { wrongNode?: boolean; kind?: BindingAssemblyKind } = {}) {
+function grantEvent(options: { wrongNode?: boolean; kind?: BindingAssemblyKind; scopeTag?: number } = {}) {
   const endpoint = bcs.struct("Endpoint", { node_id: bcs.Address, location_revision: bcs.u64() });
   const terms = bcs.struct("Terms", { operation_id: bcs.vector(bcs.u8()), storage_unit_id: bcs.Address, storage_unit_type: bcs.u64(), requester: bcs.Address,
     requester_wallet: bcs.Address, requester_revision: bcs.u64(), source: bcs.option(endpoint), destination: bcs.option(endpoint), binding_revision: bcs.u64(),
@@ -92,7 +94,8 @@ function grantEvent(options: { wrongNode?: boolean; kind?: BindingAssemblyKind }
   return {
     eventType: `${config.packageId}::storage_unit::NetworkBindingGrantCreatedEvent`, sender: address(102),
     contents: { value: event.serialize({ grant_id: address(1301), node_id: derive(options.wrongNode ? 401 : 301), owner: derive(102), expires_at_ms: expiresAtMs,
-      change: { operation_id: operationBytes, storage_unit_id: derive(201), storage_unit_type: typeID,
+      change: { operation_id: options.scopeTag === undefined ? operationBytes : [...operationBytes, options.scopeTag],
+        storage_unit_id: derive(201), storage_unit_type: typeID,
         requester: derive(101), requester_wallet: address(101),
         requester_revision: 0, source: { node_id: derive(301), location_revision: 0 }, destination: { node_id: derive(401), location_revision: 0 },
         binding_revision: 2, location_revision: 0, tenant: "dev", solar_system_id: 501 },
@@ -104,7 +107,7 @@ async function preparedBinding(options: {
   wrongGrant?: boolean;
   kind?: BindingAssemblyKind;
   useStorageCap?: boolean;
-  action?: "delink" | "link" | "relink";
+  action?: "delink" | "link" | "relink" | "attach_additional" | "detach_additional";
   mutation?: string;
 } = {}) {
   const transaction = new Transaction();
@@ -132,7 +135,7 @@ async function preparedBinding(options: {
   const mutation = options.mutation ?? `${action}_network_node`;
   transaction.moveCall({ target: scope(mutation), arguments: [
     storage, requester, cap, receipt, ...roles.map(role => role.node), ...roles.map(role => role.owner),
-    ...roles.map(role => role.approval), ...(action === "delink" ? [] : [shared(transaction, config.energyConfigId)]),
+    ...roles.map(role => role.approval), ...(action === "link" || action === "relink" ? [shared(transaction, config.energyConfigId)] : []),
   ] });
   transaction.moveCall({ target: `${config.packageId}::character::return_owner_cap`, typeArguments, arguments: [requester, cap, receipt] });
   transaction.setSender(address(101));
@@ -156,6 +159,123 @@ test("binding readiness requires a live server-verified exact grant for both aff
   assert.equal(canExecuteStorageBinding({ ...operation, destinationNodeID: null, approvals: [operation.approvals[0]] }, 101), true);
   assert.equal(canExecuteStorageBinding({ ...operation, sourceNodeID: null, approvals: [operation.approvals[1]] }, 101), true);
 });
+
+test("supplemental requests keep the primary endpoint and require each node to grant consent", async () => {
+  const actor = context();
+  const terms = { ...operation, operationKind: "attach_additional" as const };
+  let status: StorageBindingOperation = terms;
+  const api = createStorageBindingClient(async (url, request) => {
+    assert.match(String(url), /\/request$/);
+    assert.deepEqual(JSON.parse(String(request?.body)), { operationID, assemblyID: 201, operationKind: "attach_additional",
+      sourceNodeID: 301, destinationNodeID: 401 });
+    return ok(status);
+  });
+  assert.equal((await api.request(actor.session, terms)).operationKind, "attach_additional");
+  status = operation;
+  await assert.rejects(api.request(actor.session, terms), /recorded request differs/);
+  await assert.rejects(api.request(actor.session, { ...terms, sourceNodeID: null }), /primary Network Node/);
+  assert.equal(canExecuteStorageBinding({ ...terms, approvals: [grant(301, 102), grant(401, 102)] }, 101), true);
+  assert.equal(canExecuteStorageBinding({ ...terms, approvals: [grant(301, 102)] }, 101), false);
+  assert.equal(canExecuteStorageBinding({ ...terms, sourceNodeID: null, approvals: [grant(401, 103)] }, 101), false);
+});
+
+const candidateFamilies = {
+  storageUnits: "storage_unit",
+  turrets: "turret",
+  gates: "gate",
+  industryFacilities: "industry",
+} as const;
+
+test("candidate reads distinguish persisted additional links from eligible destinations for every family", async () => {
+  const actor = context();
+  const source = { nodeID: 301, name: "Primary", ownerID: 102, distanceMeters: 1_000 };
+  const linked = { nodeID: 401, name: "Attached", ownerID: 103, distanceMeters: 2_000 };
+  const available = { nodeID: 501, name: "Available", ownerID: 104, distanceMeters: 3_000 };
+  for (const [family, assemblyKind] of Object.entries(candidateFamilies)) {
+    const candidate = { assemblyID: 201, name: "Assembly", sourceNode: source, destinations: [],
+      additionalNodeIDs: [401, 402], additionalNodes: [linked], additionalDestinations: [available] };
+    let published: StorageBindingCandidate = candidate;
+    const api = createStorageBindingClient(async () => ok({ characterID: actor.session.characterID,
+      storageUnits: [], [family]: [published] }));
+    const result = await api.candidates(actor.session);
+    assert.deepEqual(result.assemblies, [{ ...candidate, assemblyKind }]);
+    assert.equal(findNetworkBindingShortcutCandidate(result, actor.session, { action: "delink", assemblyID: 201 }, Date.now() + 1_000), null);
+    published = { ...candidate, additionalDestinations: [linked] };
+    await assert.rejects(api.candidates(actor.session), /invalid additional Network Node candidates/);
+    published = { ...candidate, sourceNode: null };
+    await assert.rejects(api.candidates(actor.session), /invalid additional Network Node candidates/);
+  }
+});
+
+const supplementalActions = [
+  { operationKind: "attach_additional", attach: true, tag: 1 },
+  { operationKind: "detach_additional", attach: false, tag: 2 },
+] as const;
+
+for (const kind of Object.values(candidateFamilies)) {
+  for (const { operationKind, attach, tag } of supplementalActions) {
+    test(`${kind} ${operationKind} verifies the grant scope and family before registration`, async () => {
+      const actor = context(102);
+      const terms = { ...operation, assemblyKind: kind, operationKind };
+      const waiting = { ...terms, bindingReady: false,
+        approvals: [{ ...operation.approvals[0], approval: null }, operation.approvals[1]] };
+      let preparedAttach = !attach;
+      let preparedKind: BindingAssemblyKind = kind;
+      let scopeTag = tag === 1 ? 2 : 1;
+      let recorded = 0;
+      const api = createStorageBindingClient(async (url, request) => {
+        if (String(url).endsWith("/status")) return ok(waiting);
+        if (String(url).endsWith("/prepare-grant")) return ok({ operationID, nodeID: 301, walletAddress: address(102),
+          expiresAtMs, transactionKind: await grantBytes({ kind: preparedKind, additionalAttach: preparedAttach }) });
+        assert.match(String(url), /\/approve$/);
+        assert.deepEqual(JSON.parse(String(request?.body)), { nodeID: 301, grantID: address(1301), transactionDigest: digest });
+        recorded++;
+        return ok(terms);
+      }, { readTransaction: async () => ({ digest, checkpoint: 7n, effects: { status: { success: true } },
+        events: { events: [grantEvent({ kind, scopeTag })] } }) });
+      await assert.rejects(api.approveGrant(actor, waiting, 301), /differs from the reviewed request/);
+      preparedAttach = attach;
+      preparedKind = kind === "storage_unit" ? "turret" : "storage_unit";
+      await assert.rejects(api.approveGrant(actor, waiting, 301), /differs from the reviewed request/);
+      assert.equal(actor.executed, 0);
+      preparedKind = kind;
+      await assert.rejects(api.approveGrant(actor, waiting, 301), { code: "TRANSACTION_FAILED" });
+      assert.equal(recorded, 0);
+      scopeTag = tag;
+      assert.equal((await api.approveGrant(actor, waiting, 301)).operationKind, operationKind);
+      assert.equal(recorded, 1);
+    });
+
+    test(`${kind} ${operationKind} signs only the reviewed link change with both grants`, async () => {
+      const actor = context();
+      const approved = { ...operation, assemblyKind: kind, operationKind };
+      let live: StorageBindingOperation = { ...approved, approvals: [grant(301, 102), { ...grant(401, 103), verified: false }] };
+      let prepared = await preparedBinding({ kind });
+      const actions: string[] = [];
+      const api = createStorageBindingClient(async (url, request) => {
+        const action = String(url).split("/").at(-1)!;
+        actions.push(action);
+        if (action === "status") return ok(live);
+        if (action === "prepare") return ok(prepared);
+        assert.equal(action, "submit");
+        assert.equal(JSON.parse(String(request?.body)).bytes, prepared.transactionBytes);
+        return ok({ ...approved, status: "confirmed", digest: prepared.digest });
+      });
+      await assert.rejects(api.executeBinding(actor, approved), /Every affected Network Node owner/);
+      assert.deepEqual(actions, ["status"]);
+      live = approved;
+      await assert.rejects(api.executeBinding(actor, approved), /differs from the reviewed request/);
+      if (kind !== "storage_unit") {
+        prepared = await preparedBinding({ kind, action: operationKind, useStorageCap: true });
+        await assert.rejects(api.executeBinding(actor, approved), /differs from the reviewed request/);
+      }
+      assert.equal(actor.signed, 0);
+      prepared = await preparedBinding({ kind, action: operationKind });
+      assert.equal((await api.executeBinding(actor, approved)).status, "confirmed");
+      assert.equal(actor.signed, 1);
+    });
+  }
+}
 
 test("the monitor identifies each candidate family and accepts older servers' candidate lists", async () => {
   const actor = context();

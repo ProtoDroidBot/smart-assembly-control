@@ -12,6 +12,12 @@ export const DELINK_FROM_NETWORK = "Delink from Network";
 export const LINK_TO_NETWORK = "Link to Network";
 
 export type BindingAssemblyKind = "storage_unit" | "turret" | "gate" | "industry";
+export type AdditionalBindingOperationKind = "attach_additional" | "detach_additional";
+
+const additionalBindingActions = {
+  attach_additional: { tag: 1, attach: true, commit: "attach_additional_network_node" },
+  detach_additional: { tag: 2, attach: false, commit: "detach_additional_network_node" },
+} as const;
 
 export function isBindingAssemblyKind(kind: unknown): kind is BindingAssemblyKind {
   return kind === "storage_unit" || kind === "turret" || kind === "gate" || kind === "industry";
@@ -25,6 +31,7 @@ export interface StorageBindingTerms {
   operationID: string;
   assemblyID: number;
   assemblyKind?: BindingAssemblyKind;
+  operationKind?: AdditionalBindingOperationKind;
   sourceNodeID: number | null;
   destinationNodeID: number | null;
 }
@@ -59,6 +66,9 @@ export interface StorageBindingCandidate {
   name: string;
   sourceNode: StorageBindingCandidateNode | null;
   destinations: StorageBindingCandidateNode[];
+  additionalNodeIDs?: number[];
+  additionalNodes?: StorageBindingCandidateNode[];
+  additionalDestinations?: StorageBindingCandidateNode[];
 }
 
 type BindingAssemblyCandidate = StorageBindingCandidate & { assemblyKind: BindingAssemblyKind };
@@ -69,6 +79,21 @@ export interface StorageBindingCandidates {
   turrets?: StorageBindingCandidate[];
   gates?: StorageBindingCandidate[];
   industryFacilities?: StorageBindingCandidate[];
+}
+
+function validateAdditionalCandidates(candidate: StorageBindingCandidate) {
+  const { additionalNodeIDs = [], additionalNodes = [], additionalDestinations = [] } = candidate;
+  const primary = candidate.sourceNode?.nodeID;
+  const validID = (id: number) => Number.isSafeInteger(id) && id > 0;
+  const validNode = (node: StorageBindingCandidateNode | null) => node && validID(node.nodeID) &&
+    validID(node.ownerID) && typeof node.name === "string" && Number.isFinite(node.distanceMeters) && node.distanceMeters >= 0;
+  if (!Array.isArray(additionalNodeIDs) || !Array.isArray(additionalNodes) || !Array.isArray(additionalDestinations) ||
+      ((additionalNodeIDs.length > 0 || additionalNodes.length > 0 || additionalDestinations.length > 0) && !validNode(candidate.sourceNode)) ||
+      additionalNodeIDs.some(id => !validID(id) || id === primary) || new Set(additionalNodeIDs).size !== additionalNodeIDs.length ||
+      additionalNodes.some(node => !validNode(node) || !additionalNodeIDs.includes(node.nodeID)) ||
+      additionalDestinations.some(node => !validNode(node) || node.nodeID === primary || additionalNodeIDs.includes(node.nodeID))) {
+    throw new Error("The server returned invalid additional Network Node candidates.");
+  }
 }
 
 export function findNetworkBindingShortcutCandidate(
@@ -89,7 +114,8 @@ export function findNetworkBindingShortcutCandidate(
       candidate.destinations.every(node => Number.isSafeInteger(node?.nodeID) && node.nodeID > 0) ? candidate : null;
   }
   const nodeID = candidate.sourceNode?.nodeID;
-  return typeof nodeID === "number" && Number.isSafeInteger(nodeID) && nodeID > 0 ? candidate : null;
+  return typeof nodeID === "number" && Number.isSafeInteger(nodeID) && nodeID > 0 && !candidate.additionalNodeIDs?.length
+    ? candidate : null;
 }
 
 type Submitted = { operationID: string; walletAddress: string; digest: string };
@@ -163,19 +189,28 @@ function endpoints(operation: StorageBindingTerms) {
   return [operation.sourceNodeID, operation.destinationNodeID].filter((id): id is number => id !== null);
 }
 
+function supportsOperationKind(terms: StorageBindingTerms) {
+  return terms.operationKind === undefined ||
+    ((terms.operationKind === "attach_additional" || terms.operationKind === "detach_additional") &&
+      terms.sourceNodeID !== null && terms.destinationNodeID !== null);
+}
+
 function operationTerms(terms: StorageBindingTerms): StorageBindingTerms {
   const sourceNodeID = terms.sourceNodeID === null ? null : itemID(terms.sourceNodeID);
   const destinationNodeID = terms.destinationNodeID === null ? null : itemID(terms.destinationNodeID);
   if (sourceNodeID === destinationNodeID) throw new Error(`Choose a different Network Node or select ${DELINK_FROM_NETWORK}.`);
   if (terms.assemblyKind !== undefined && !isBindingAssemblyKind(terms.assemblyKind))
     throw new Error("Select a Storage Unit, Smart Turret, Smart Gate, or Smart Industry facility.");
+  if (!supportsOperationKind(terms)) throw new Error("Choose an eligible additional binding for an assembly with a primary Network Node.");
   return { operationID: operationID(terms.operationID), assemblyID: itemID(terms.assemblyID),
-    ...(terms.assemblyKind === undefined ? {} : { assemblyKind: terms.assemblyKind }), sourceNodeID, destinationNodeID };
+    ...(terms.assemblyKind === undefined ? {} : { assemblyKind: terms.assemblyKind }),
+    ...(terms.operationKind === undefined ? {} : { operationKind: terms.operationKind }), sourceNodeID, destinationNodeID };
 }
 
 function sameTerms(left: StorageBindingTerms, right: StorageBindingTerms) {
   return left.operationID === right.operationID && left.assemblyID === right.assemblyID &&
     (left.assemblyKind ?? "storage_unit") === (right.assemblyKind ?? "storage_unit") &&
+    left.operationKind === right.operationKind &&
     left.sourceNodeID === right.sourceNodeID && left.destinationNodeID === right.destinationNodeID;
 }
 
@@ -207,6 +242,7 @@ function hasLiveApproval(row: StorageBindingApproval, now: number) {
 /** Cheap inbox snapshots never establish readiness. Use a server status response. */
 export function canExecuteStorageBinding(operation: StorageBindingOperation, characterID: number, now = Date.now()) {
   if (operation.requesterID !== characterID || operation.bindingReady !== true || !isOpen(operation) ||
+      !supportsOperationKind(operation) ||
       (operation.assemblyKind !== undefined && !isBindingAssemblyKind(operation.assemblyKind))) return false;
   const required = endpoints(operation);
   return required.length > 0 && new Set(required).size === required.length &&
@@ -260,6 +296,12 @@ function deriveID(config: AssemblyConfig, gameID: number) {
 
 function idBytes(id: string) {
   return Array.from(operationID(id).replace(/-/g, "").match(/../g)!, hex => parseInt(hex, 16));
+}
+
+function scopedGrantOperationID(operation: StorageBindingTerms) {
+  const bytes = idBytes(operation.operationID);
+  if (operation.operationKind) bytes.push(additionalBindingActions[operation.operationKind].tag);
+  return bytes;
 }
 
 type TxData = ReturnType<Transaction["getData"]>;
@@ -333,14 +375,16 @@ function validateGrantTransaction(prepared: PreparedGrant, operation: StorageBin
   }
   const source = option(operation.sourceNodeID);
   const destination = option(operation.destinationNodeID);
+  const additional = operation.operationKind && additionalBindingActions[operation.operationKind];
   const termsIndex = review.count();
-  const terms = review.command(module, "new_network_binding_change", 6);
+  const terms = review.command(module, additional ? "new_additional_network_binding_change" : "new_network_binding_change", additional ? 7 : 6);
   review.object(terms[0], assembly);
   review.object(terms[1], deriveID(config, operation.requesterID));
   review.pure(terms[2], bcs.vector(bcs.u8()).serialize(idBytes(operation.operationID)).toBase64());
   review.result(terms[3], source);
   review.result(terms[4], destination);
   review.pure(terms[5], bcs.u64().serialize(operation.solarSystemID).toBase64());
+  if (additional) review.pure(terms[6], bcs.bool().serialize(additional.attach).toBase64());
   const grant = review.command(module, "grant_network_binding_change", 7);
   review.object(grant[0], assembly);
   review.object(grant[1], deriveID(config, nodeID));
@@ -391,9 +435,11 @@ async function validateBindingTransaction(prepared: PreparedBinding, operation: 
   const borrow = review.command("character", "borrow_owner_cap", 2, [assemblyType]);
   review.object(borrow[0], requester);
   review.receiving(borrow[1]);
-  const move = operation.destinationNodeID === null ? "delink_network_node"
+  const additional = operation.operationKind && additionalBindingActions[operation.operationKind];
+  const move = additional ? additional.commit : operation.destinationNodeID === null ? "delink_network_node"
     : operation.sourceNodeID === null ? "link_network_node" : "relink_network_node";
-  const bind = review.command(module, move, 4 + roles.length * 3 + (operation.destinationNodeID === null ? 0 : 1));
+  const usesEnergyConfig = !additional && operation.destinationNodeID !== null;
+  const bind = review.command(module, move, 4 + roles.length * 3 + Number(usesEnergyConfig));
   review.object(bind[0], assembly);
   review.object(bind[1], requester);
   review.result(bind[2], borrowIndex, 0);
@@ -403,7 +449,7 @@ async function validateBindingTransaction(prepared: PreparedBinding, operation: 
     review.object(bind[4 + roles.length + index], role.owner);
     review.result(bind[4 + roles.length * 2 + index], index);
   });
-  if (operation.destinationNodeID !== null) review.object(bind[bind.length - 1], requireObjectId(config.energyConfigId, "Energy configuration"));
+  if (usesEnergyConfig) review.object(bind[bind.length - 1], requireObjectId(config.energyConfigId, "Energy configuration"));
   const restore = review.command("character", "return_owner_cap", 3, [assemblyType]);
   review.object(restore[0], requester);
   review.result(restore[1], borrowIndex, 0);
@@ -498,12 +544,13 @@ export function createStorageBindingClient(fetcher: typeof fetch = fetch, enviro
     const node = deriveID(config, pending.nodeID);
     const assembly = deriveID(config, current.assemblyID);
     const requester = deriveID(config, current.requesterID);
+    const scopedOperationID = toBase64(Uint8Array.from(scopedGrantOperationID(current)));
     const matches = events.filter(event => normalizeStructTag(event.eventType!) === eventType("NetworkBindingGrantCreatedEvent"))
       .map(event => GrantCreated.parse(event.contents!.value!))
       .filter(event => event.owner === owner && event.node_id === node && event.change.storage_unit_id === assembly &&
         event.change.requester === requester && event.change.binding_revision === String(current.expectedRevision) &&
         event.change.solar_system_id === String(current.solarSystemID) && event.change.tenant === (config.defaultTenant || "dev") &&
-        toBase64(Uint8Array.from(event.change.operation_id)) === toBase64(Uint8Array.from(idBytes(current.operationID))) &&
+        toBase64(Uint8Array.from(event.change.operation_id)) === scopedOperationID &&
         (event.change.source?.node_id ?? null) === (current.sourceNodeID === null ? null : deriveID(config, current.sourceNodeID)) &&
         (event.change.destination?.node_id ?? null) === (current.destinationNodeID === null ? null : deriveID(config, current.destinationNodeID)));
     if (matches.length !== 1) throw new EnergyApiError("The finalized transaction did not create the exact grant for this request.", "TRANSACTION_FAILED");
@@ -563,15 +610,14 @@ export function createStorageBindingClient(fetcher: typeof fetch = fetch, enviro
           (candidates.gates !== undefined && !Array.isArray(candidates.gates)) ||
           (candidates.industryFacilities !== undefined && !Array.isArray(candidates.industryFacilities)))
         throw new Error("The server returned invalid binding candidates for this character.");
-      return {
-        ...candidates,
-        assemblies: [
-          ...candidates.storageUnits.map(candidate => ({ ...candidate, assemblyKind: "storage_unit" as const })),
-          ...(candidates.turrets ?? []).map(candidate => ({ ...candidate, assemblyKind: "turret" as const })),
-          ...(candidates.gates ?? []).map(candidate => ({ ...candidate, assemblyKind: "gate" as const })),
-          ...(candidates.industryFacilities ?? []).map(candidate => ({ ...candidate, assemblyKind: "industry" as const })),
-        ],
-      };
+      const assemblies: BindingAssemblyCandidate[] = [
+        ...candidates.storageUnits.map(candidate => ({ ...candidate, assemblyKind: "storage_unit" as const })),
+        ...(candidates.turrets ?? []).map(candidate => ({ ...candidate, assemblyKind: "turret" as const })),
+        ...(candidates.gates ?? []).map(candidate => ({ ...candidate, assemblyKind: "gate" as const })),
+        ...(candidates.industryFacilities ?? []).map(candidate => ({ ...candidate, assemblyKind: "industry" as const })),
+      ];
+      assemblies.forEach(validateAdditionalCandidates);
+      return { ...candidates, assemblies };
     },
     status: (session: EnergySession, id: string) => response(session, id, "status"),
     decline: (session: EnergySession, id: string, nodeID: number) => response(session, id, "decline", { nodeID: itemID(nodeID) }),

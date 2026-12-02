@@ -15,6 +15,7 @@ import {
 } from "../energy/storageBindings.ts";
 import type {
   BindingAssemblyKind,
+  StorageBindingCandidateNode,
   StorageBindingOperation,
   StorageBindingPending,
   StorageBindingTerms,
@@ -64,8 +65,16 @@ const operationLabels: Record<StorageBindingOperation["status"], string> = {
 const open = (operation: StorageBindingOperation) =>
   operation.status === "awaiting_approval" || operation.status === "prepared";
 
-const bindingActionLabel = (operation: StorageBindingOperation) =>
-  operation.destinationNodeID === null ? DELINK_FROM_NETWORK : LINK_TO_NETWORK;
+const ATTACH_ADDITIONAL = "Attach additional Network Node";
+const DETACH_ADDITIONAL = "Detach additional Network Node";
+const REPLACE_NETWORK_NODE = "Replace Network Node";
+
+function bindingActionLabel(operation: StorageBindingOperation) {
+  if (operation.operationKind === "attach_additional") return ATTACH_ADDITIONAL;
+  if (operation.operationKind === "detach_additional") return DETACH_ADDITIONAL;
+  if (operation.destinationNodeID === null) return DELINK_FROM_NETWORK;
+  return operation.sourceNodeID === null ? LINK_TO_NETWORK : REPLACE_NETWORK_NODE;
+}
 
 const assemblyLabels: Record<BindingAssemblyKind, string> = {
   storage_unit: "Storage Unit",
@@ -83,6 +92,11 @@ function bindingTitle(operation: StorageBindingOperation) {
 
 const nodeName = (id: number | null) =>
   id === null ? "Detached" : `Network Node #${id}`;
+
+function nodeOptionLabel(action: string, node: StorageBindingCandidateNode) {
+  const distance = (node.distanceMeters / 1000).toLocaleString(undefined, { maximumFractionDigits: 2 });
+  return `${action} · ${node.name} · #${node.nodeID} · ${distance} km`;
+}
 
 const describe = (cause: unknown) =>
   cause instanceof Error ? cause.message : String(cause);
@@ -160,11 +174,17 @@ export function StorageNetworkBindingPanel({
   );
   const chosenTarget = guidedDelink ? (shortcutCandidate ? "detach" : "") : target;
   const sourceNode = selectedAssembly?.sourceNode ?? null;
-  const targetNode = chosenTarget === "detach" ? undefined : selectedAssembly?.destinations.find(
-    (candidate) => String(candidate.nodeID) === chosenTarget,
-  );
+  const additionalNodeIDs = selectedAssembly?.additionalNodeIDs ?? [];
+  const canChangePrimary = additionalNodeIDs.length === 0;
+  const additionalDestinations = !shortcut && sourceNode ? selectedAssembly?.additionalDestinations ?? [] : [];
+  const additionalNodes = !shortcut && sourceNode ? selectedAssembly?.additionalNodes ?? [] : [];
+  const primaryDestinations = !guidedDelink && canChangePrimary ? selectedAssembly?.destinations ?? [] : [];
+  const attachNode = additionalDestinations.find((node) => chosenTarget === `attach:${node.nodeID}`);
+  const detachNode = additionalNodes.find((node) => chosenTarget === `detach:${node.nodeID}`);
+  const operationKind = attachNode ? "attach_additional" : detachNode ? "detach_additional" : undefined;
+  const targetNode = attachNode ?? detachNode ?? primaryDestinations.find((node) => String(node.nodeID) === chosenTarget);
   const requestValid =
-    !!selectedAssembly && (chosenTarget === "detach" ? !!sourceNode : !!targetNode);
+    !!selectedAssembly && (chosenTarget === "detach" ? !!sourceNode && canChangePrimary : !!targetNode);
   const existingRequest =
     requestValid &&
     operations?.find(
@@ -172,6 +192,7 @@ export function StorageNetworkBindingPanel({
         operation.requesterID === session?.characterID &&
         operation.assemblyID === selectedAssembly.assemblyID &&
         (operation.assemblyKind ?? "storage_unit") === selectedAssembly.assemblyKind &&
+        operation.operationKind === operationKind &&
         operation.sourceNodeID === (sourceNode?.nodeID ?? null) &&
         operation.destinationNodeID === (targetNode?.nodeID ?? null) &&
         (open(operation) || operation.status === "pending"),
@@ -466,9 +487,10 @@ export function StorageNetworkBindingPanel({
     const sourceNodeID = sourceNode?.nodeID ?? null;
     const destinationNodeID = targetNode?.nodeID ?? null;
     const draft = requestDraft.current;
-    const terms =
+    const terms: StorageBindingTerms =
       draft?.assemblyID === selectedAssembly.assemblyID &&
       draft.assemblyKind === selectedAssembly.assemblyKind &&
+      draft.operationKind === operationKind &&
       draft.sourceNodeID === sourceNodeID &&
       draft.destinationNodeID === destinationNodeID
         ? draft
@@ -476,6 +498,7 @@ export function StorageNetworkBindingPanel({
             operationID: crypto.randomUUID(),
             assemblyID: selectedAssembly.assemblyID,
             assemblyKind: selectedAssembly.assemblyKind,
+            operationKind,
             sourceNodeID,
             destinationNodeID,
           };
@@ -515,7 +538,7 @@ export function StorageNetworkBindingPanel({
     >
       <h2 id={heading}>Assembly bindings</h2>
       <p>
-        Change the power binding for an offline Storage Unit, Smart Turret,
+        Manage Network Node links for an offline Storage Unit, Smart Turret,
         Smart Gate, or Smart Industry facility after each affected Network Node
         owner’s exact OwnerCap approval is finalized.
       </p>
@@ -545,7 +568,7 @@ export function StorageNetworkBindingPanel({
               {shortcutLabel} is unavailable for assembly #{shortcut.assemblyID}.{" "}
               {guidedLink
                 ? "A detached assembly and an eligible nearby Network Node are required."
-                : "A current eligible Network Node binding is required."}
+                : "Delinking requires an eligible primary binding and removal of any additional links."}
             </p>
           ) : null}
           <button disabled={walletBusy} onClick={() => setBrowseBindings(true)}>
@@ -625,25 +648,27 @@ export function StorageNetworkBindingPanel({
               <label>
                 {guidedLink ? "Destination Network Node" : "Change"}
                 <select
-                  value={
-                    (chosenTarget === "detach" && sourceNode) || targetNode
-                      ? chosenTarget
-                      : ""
-                  }
+                  value={requestValid ? chosenTarget : ""}
                   disabled={guidedDelink || walletBusy || !selectedAssembly || !!pending}
                   onChange={(event) => setTarget(event.target.value)}
                 >
                   <option value="">{guidedLink ? "Select a Network Node" : "Select a change"}</option>
-                  {sourceNode && (
+                  {sourceNode && canChangePrimary && (
                     <option value="detach">{DELINK_FROM_NETWORK}</option>
                   )}
-                  {!guidedDelink && selectedAssembly?.destinations.map((node) => (
+                  {primaryDestinations.map((node) => (
                     <option key={node.nodeID} value={node.nodeID}>
-                      {LINK_TO_NETWORK} · {node.name} · #{node.nodeID} ·{" "}
-                      {(node.distanceMeters / 1000).toLocaleString(undefined, {
-                        maximumFractionDigits: 2,
-                      })}{" "}
-                      km
+                      {nodeOptionLabel(sourceNode ? REPLACE_NETWORK_NODE : LINK_TO_NETWORK, node)}
+                    </option>
+                  ))}
+                  {additionalDestinations.map((node) => (
+                    <option key={`attach:${node.nodeID}`} value={`attach:${node.nodeID}`}>
+                      {nodeOptionLabel(ATTACH_ADDITIONAL, node)}
+                    </option>
+                  ))}
+                  {additionalNodes.map((node) => (
+                    <option key={`detach:${node.nodeID}`} value={`detach:${node.nodeID}`}>
+                      {nodeOptionLabel(DETACH_ADDITIONAL, node)}
                     </option>
                   ))}
                 </select>
@@ -656,10 +681,15 @@ export function StorageNetworkBindingPanel({
               </button>
               {selectedAssembly && (
                 <small>
-                  Current Network Node{" "}
+                  Primary Network Node{" "}
                   {sourceNode
                     ? `${sourceNode.name} · #${sourceNode.nodeID}`
                     : "Detached"}
+                </small>
+              )}
+              {!canChangePrimary && (
+                <small>
+                  Additional links {additionalNodeIDs.map(nodeName).join(", ")}. Detach these links before changing the primary binding.
                 </small>
               )}
             </form>
@@ -680,7 +710,7 @@ export function StorageNetworkBindingPanel({
                   <div>
                     <b>{bindingTitle(operation)}</b>
                     <small>
-                      {nodeName(operation.sourceNodeID)} →{" "}
+                      {nodeName(operation.sourceNodeID)} {operation.operationKind ? "·" : "→"}{" "}
                       {nodeName(operation.destinationNodeID)}
                     </small>
                   </div>
@@ -724,11 +754,11 @@ export function StorageNetworkBindingPanel({
           <h3>{bindingTitle(selected)}</h3>
           <dl className="storage-binding-summary">
             <div>
-              <dt>Source binding</dt>
+              <dt>{selected.operationKind ? "Primary Network Node" : "Source binding"}</dt>
               <dd>{nodeName(selected.sourceNodeID)}</dd>
             </div>
             <div>
-              <dt>Requested binding</dt>
+              <dt>{selected.operationKind ? "Additional Network Node" : "Requested binding"}</dt>
               <dd>{nodeName(selected.destinationNodeID)}</dd>
             </div>
             <div>
@@ -754,9 +784,9 @@ export function StorageNetworkBindingPanel({
                   <div>
                     <b>{nodeName(row.nodeID)}</b>
                     <small>
-                      {row.nodeID === selected.sourceNodeID
-                        ? "Source owner"
-                        : "Destination owner"}{" "}
+                      {selected.operationKind
+                        ? row.nodeID === selected.sourceNodeID ? "Primary node owner" : "Additional node owner"
+                        : row.nodeID === selected.sourceNodeID ? "Source owner" : "Destination owner"}{" "}
                       #{row.ownerID}
                       {owner ? " · Your approval" : ""}
                     </small>
@@ -881,10 +911,12 @@ export function StorageNetworkBindingPanel({
                         );
                         await accept(result, false, true);
                         if (result.status !== "pending") remember(null);
-                        if (result.status === "confirmed")
-                          setNotice(
-                            `The new binding is confirmed. The ${assemblyLabel(selected.assemblyKind)} is offline.`,
-                          );
+                        if (result.status === "confirmed") {
+                          const effect = result.operationKind === "attach_additional" ? "The additional link is attached."
+                            : result.operationKind === "detach_additional" ? "The additional link is detached."
+                            : `The new binding is confirmed. The ${assemblyLabel(selected.assemblyKind)} is offline.`;
+                          setNotice(effect);
+                        }
                       },
                     );
                   }}
