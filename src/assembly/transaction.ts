@@ -1,6 +1,6 @@
 import { Transaction } from "@mysten/sui/transactions";
 import { SUI_CLOCK_OBJECT_ID } from "@mysten/sui/utils";
-import { requireObjectId, worldTypeOrigin } from "./config.ts";
+import { assemblyPackage, requireObjectId } from "./config.ts";
 import { ASSEMBLY_TYPES } from "./types.ts";
 import type {
   AssemblyAction,
@@ -93,7 +93,8 @@ export function buildAssemblyTransaction(
   const tx = new Transaction();
   tx.setSender(requireObjectId(sender, "Connected wallet address"));
   const worldPackage = requireObjectId(config.packageId, "World package ID");
-  const type = `${worldTypeOrigin(config)}::${ASSEMBLY_TYPES[assembly.kind]}`;
+  const family = assemblyPackage(config, assembly.kind);
+  const type = `${family.typeOrigin}::${ASSEMBLY_TYPES[assembly.kind]}`;
   const [ownerCap, receipt] = tx.moveCall({
     target: `${worldPackage}::character::borrow_owner_cap`,
     typeArguments: [type],
@@ -104,7 +105,7 @@ export function buildAssemblyTransaction(
   });
   if (assembly.kind !== "network_node") {
     tx.moveCall({
-      target: `${worldPackage}::${assembly.kind}::${action}`,
+      target: `${family.packageId}::${assembly.kind}::${action}`,
       arguments: [
         tx.object(assembly.id),
         tx.object(assembly.networkNodeId!),
@@ -133,7 +134,7 @@ export function buildAssemblyTransaction(
     });
     for (const connected of assembly.connectedAssemblies) {
       [remaining] = tx.moveCall({
-        target: `${worldPackage}::${connected.kind}::offline_connected_${connected.kind}`,
+        target: `${assemblyPackage(config, connected.kind).packageId}::${connected.kind}::offline_connected_${connected.kind}`,
         arguments: [
           tx.object(connected.id),
           remaining,

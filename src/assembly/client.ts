@@ -5,6 +5,7 @@ import {
   requireObjectId,
   validateRpcUrl,
   worldTypeOrigin,
+  assemblyPackage,
 } from "./config.ts";
 import { ASSEMBLY_TYPES } from "./types.ts";
 import type {
@@ -92,13 +93,12 @@ export function assemblyKind(
   config: AssemblyConfig,
 ): AssemblyKind {
   const normalizedType = normalizeStructTag(type);
-  const worldPackage = worldTypeOrigin(config);
   for (const [kind, suffix] of Object.entries(ASSEMBLY_TYPES)) {
-    if (normalizedType === `${worldPackage}::${suffix}`)
-      return kind as AssemblyKind;
     if (normalizedType.endsWith(`::${suffix}`)) {
+      const { typeOrigin } = assemblyPackage(config, kind);
+      if (normalizedType === `${typeOrigin}::${suffix}`) return kind as AssemblyKind;
       throw new Error(
-        `World package mismatch: this ${suffix.split("::")[1]} belongs to ${normalizedType.split("::")[0]}, but the dApp is configured for ${worldPackage}. Reload the page to sync the current deployment after efctl env up.`,
+        `World package mismatch: this ${suffix.split("::")[1]} belongs to ${normalizedType.split("::")[0]}, but the dApp is configured for ${typeOrigin}. Reload the page to sync the current deployment after efctl env up.`,
       );
     }
   }
@@ -238,7 +238,7 @@ export async function loadAssembly(
     );
   if (
     normalizeStructTag(cap.type) !==
-      `${worldPackage}::access::OwnerCap<${worldPackage}::${ASSEMBLY_TYPES[kind]}>` ||
+      `${worldPackage}::access::OwnerCap<${assemblyPackage(config, kind).typeOrigin}::${ASSEMBLY_TYPES[kind]}>` ||
     objectId(cap.values.authorized_object_id, "Authorized assembly ID") !==
       assemblyId
   ) {

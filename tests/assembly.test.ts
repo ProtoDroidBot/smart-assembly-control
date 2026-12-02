@@ -133,6 +133,24 @@ for (const kind of ["assembly", "storage_unit", "gate", "turret"] as const) {
   }
 }
 
+test("split Gate and Turret use separate call packages and OwnerCap type origins", () => {
+  const split = {
+    ...config,
+    gate: { packageId: id("b1"), typeOrigin: id("b2") },
+    turret: { packageId: id("c1"), typeOrigin: id("c2") },
+  };
+  for (const kind of ["gate", "turret"] as const) {
+    const type = `${split[kind].typeOrigin}::${ASSEMBLY_TYPES[kind]}`;
+    assert.equal(assemblyKind(type, split), kind);
+    assert.throws(() => assemblyKind(`${split[kind].packageId}::${ASSEMBLY_TYPES[kind]}`, split), /package mismatch/);
+    const calls = buildAssemblyTransaction(split, snapshot(kind), "online", owner)
+      .getData().commands.map(command => command.MoveCall!);
+    assert.deepEqual(calls.map(call => call.package), [config.packageId, split[kind].packageId, config.packageId]);
+    assert.deepEqual(calls[0].typeArguments, [type]);
+    assert.deepEqual(calls[2].typeArguments, [type]);
+  }
+});
+
 test("network node online uses its dedicated signature", () => {
   const calls = buildAssemblyTransaction(
     config,

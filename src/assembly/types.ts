@@ -39,6 +39,8 @@ export interface AssemblyConfig {
   packageId: string;
   /** Original core-world package address. Falls back to packageId for old configs. */
   worldTypeOrigin?: string;
+  gate?: Pick<MovePackageBinding, "packageId" | "typeOrigin">;
+  turret?: Pick<MovePackageBinding, "packageId" | "typeOrigin">;
   objectRegistryId: string;
   adminAclId?: string;
   energyConfigId: string;

@@ -194,6 +194,19 @@ export function publicEnvironmentEntries(artifact, options = {}) {
   );
   matchingId(artifact.world?.adminAcl, manifestWorld?.adminAclId, "AdminACL ID");
 
+  for (const name of ["gate", "turret"]) {
+    const extracted = artifact.world?.[name];
+    const binding = manifestWorld?.[name];
+    if (extracted === undefined && binding === undefined) continue;
+    const prefix = name.toUpperCase();
+    entries[`VITE_${prefix}_PACKAGE_ID`] = matchingId(
+      extracted?.packageId, binding?.packageId, `${name} package ID`,
+    );
+    entries[`VITE_${prefix}_TYPE_ORIGIN`] = matchingId(
+      extracted?.typeOrigin, binding?.typeOrigin, `${name} type origin`,
+    );
+  }
+
   for (const [name, definition] of Object.entries(features)) {
     const binding = worldFeatureBinding(manifest, name, definition);
     if (!binding) continue;

@@ -103,6 +103,19 @@ test("each bootstrap rereads the deployment through an absolute uncached request
   assert.equal(requests, 2);
 });
 
+test("live configuration replaces or clears baked split package bindings", async () => {
+  const obsolete = { ...baked, VITE_GATE_PACKAGE_ID: "0x11", VITE_GATE_TYPE_ORIGIN: "0x12" };
+  const split = { ...deployed, VITE_GATE_PACKAGE_ID: "0x21", VITE_GATE_TYPE_ORIGIN: "0x22" };
+  const current = await loadRuntimeConfig(obsolete, respond(split));
+  assert.equal(current.error, "");
+  assert.equal(current.env.VITE_GATE_PACKAGE_ID, "0x21");
+  assert.equal(current.env.VITE_GATE_TYPE_ORIGIN, "0x22");
+  const legacy = await loadRuntimeConfig(obsolete, respond(deployed));
+  assert.equal(legacy.error, "");
+  assert.equal(legacy.env.VITE_GATE_PACKAGE_ID, undefined);
+  assert.equal(legacy.env.VITE_GATE_TYPE_ORIGIN, undefined);
+});
+
 test("static hosts retain baked config for absent endpoints and SPA HTML fallback", async () => {
   for (const response of [
     new Response(null, { status: 204 }),

@@ -2,7 +2,7 @@ import { bcs } from "@mysten/sui/bcs";
 import { SuiGrpcClient } from "@mysten/sui/grpc";
 import { Transaction } from "@mysten/sui/transactions";
 import { isValidTransactionDigest, normalizeStructTag, SUI_CLOCK_OBJECT_ID, toBase64 } from "@mysten/sui/utils";
-import { requireObjectId, resolveAssemblyId, worldTypeOrigin } from "../assembly/config.ts";
+import { assemblyPackage, requireObjectId, resolveAssemblyId, worldTypeOrigin } from "../assembly/config.ts";
 import type { NetworkBindingShortcut } from "../assembly/routes.ts";
 import { ASSEMBLY_TYPES, type AssemblyConfig } from "../assembly/types.ts";
 import { TransactionSubmissionError, type WalletSession } from "../wallet.ts";
@@ -310,11 +310,10 @@ type Argument = MoveCall["arguments"][number];
 
 function reviewedCalls(transaction: Transaction, config: AssemblyConfig, description: string) {
   const data = transaction.getData();
-  const packageID = requireObjectId(config.packageId, "World package");
   let index = 0;
   const inputs = new Set<number>();
   const mismatch = (): never => { throw new Error(`The prepared ${description} differs from the reviewed request. Refresh before signing.`); };
-  function command(module: string, name: string, count: number, typeArguments: string[] = [], packageId = packageID) {
+  function command(module: string, name: string, count: number, typeArguments: string[] = [], packageId = assemblyPackage(config, module).packageId) {
     const call = data.commands[index++]?.MoveCall;
     if (!call || requireObjectId(call.package, "Call package") !== packageId || call.module !== module || call.function !== name ||
         call.arguments.length !== count || call.typeArguments.length !== typeArguments.length ||
@@ -413,7 +412,7 @@ async function validateBindingTransaction(prepared: PreparedBinding, operation: 
   const assembly = deriveID(config, operation.assemblyID);
   const requester = deriveID(config, operation.requesterID);
   const module = bindingMoveModule(operation.assemblyKind);
-  const assemblyType = `${worldTypeOrigin(config)}::${ASSEMBLY_TYPES[module]}`;
+  const assemblyType = `${assemblyPackage(config, module).typeOrigin}::${ASSEMBLY_TYPES[module]}`;
   const roles = endpoints(operation).map(nodeID => {
     const entry = operation.approvals.find(row => row.nodeID === nodeID);
     if (!entry?.approval) throw new Error("A reviewed Network Node grant is missing.");
@@ -641,7 +640,7 @@ export function createStorageBindingClient(fetcher: typeof fetch = fetch, enviro
       const grant = requireObjectId(row.approval.grantId, "Approved grant");
       const owner = deriveID(context.config, context.session.characterID);
       const module = bindingMoveModule(current.assemblyKind);
-      transaction.moveCall({ target: `${requireObjectId(context.config.packageId, "World package")}::${module}::revoke_network_binding_grant`,
+      transaction.moveCall({ target: `${assemblyPackage(context.config, module).packageId}::${module}::revoke_network_binding_grant`,
         arguments: [transaction.object(grant), transaction.object(owner)] });
       return runOwnerTransaction(context, transaction, current, nodeID, grant);
     },

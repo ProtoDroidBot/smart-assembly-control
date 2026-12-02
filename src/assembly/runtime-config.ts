@@ -37,7 +37,15 @@ const runtimeKeys = [
   "VITE_ASSEMBLY_ACCESS_REGISTRY_ID",
 ] as const;
 
+const assemblyRuntimeKeys = [
+  "VITE_GATE_PACKAGE_ID",
+  "VITE_GATE_TYPE_ORIGIN",
+  "VITE_TURRET_PACKAGE_ID",
+  "VITE_TURRET_TYPE_ORIGIN",
+] as const;
+
 const optionalRuntimeKeys = [
+  ...assemblyRuntimeKeys,
   "VITE_ACTION_QUEUE_PACKAGE_ID",
   "VITE_ACTION_QUEUE_TYPE_ORIGIN",
   "VITE_ACTION_QUEUE_REGISTRY_ID",
@@ -93,7 +101,9 @@ function mergeRuntimeConfig(
   requireObjectId(config.energyConfigId, "Deployed Energy Config ID");
   requireObjectId(config.fuelConfigId, "Deployed Fuel Config ID");
   for (const name of FEATURE_PACKAGES) requireFeaturePackage(config, name);
-  return { ...bakedEnv, ...runtimeEnv };
+  const merged = { ...bakedEnv };
+  for (const key of assemblyRuntimeKeys) delete merged[key];
+  return { ...merged, ...runtimeEnv };
 }
 
 /** Read the current local deployment before any chain or wallet operation. */

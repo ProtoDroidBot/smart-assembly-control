@@ -41,6 +41,16 @@ function featureFromEnv(
   };
 }
 
+function assemblyPackageFromEnv(env: Record<string, string | undefined>, prefix: "GATE" | "TURRET") {
+  const packageId = env[`VITE_${prefix}_PACKAGE_ID`]?.trim();
+  const typeOrigin = env[`VITE_${prefix}_TYPE_ORIGIN`]?.trim();
+  if (!packageId && !typeOrigin) return undefined;
+  return {
+    packageId: requireObjectId(packageId, `${prefix} package ID`),
+    typeOrigin: requireObjectId(typeOrigin, `${prefix} type origin`),
+  };
+}
+
 export function configFromEnv(
   env: Record<string, string | undefined>,
 ): AssemblyConfig {
@@ -73,6 +83,8 @@ export function configFromEnv(
     rpcUrl: env.VITE_SUI_RPC_URL?.trim() || RPC_URLS[network as SuiNetwork],
     packageId,
     worldTypeOrigin: env.VITE_EVE_WORLD_TYPE_ORIGIN?.trim() || packageId,
+    gate: assemblyPackageFromEnv(env, "GATE"),
+    turret: assemblyPackageFromEnv(env, "TURRET"),
     objectRegistryId: env.VITE_OBJECT_REGISTRY_ID?.trim() || "",
     adminAclId: env.VITE_ADMIN_ACL_ID?.trim() || "",
     energyConfigId: env.VITE_ENERGY_CONFIG_ID?.trim() || "",
@@ -90,6 +102,14 @@ export function worldTypeOrigin(config: AssemblyConfig): string {
     config.worldTypeOrigin || config.packageId,
     "World package type origin",
   );
+}
+
+export function assemblyPackage(config: AssemblyConfig, module: string) {
+  const split = module === "gate" ? config.gate : module === "turret" ? config.turret : undefined;
+  return {
+    packageId: requireObjectId(split?.packageId ?? config.packageId, `${module} package ID`),
+    typeOrigin: requireObjectId(split?.typeOrigin ?? config.worldTypeOrigin ?? config.packageId, `${module} type origin`),
+  };
 }
 
 export function packageTarget(
