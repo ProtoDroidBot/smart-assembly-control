@@ -928,10 +928,16 @@ function App({
   const status = assembly?.state || "unknown";
   const usesBindingOnlyTopology = assembly?.kind === "storage_unit" || assembly?.kind === "turret";
   const bindingKind = assembly?.kind === "assembly" ? "industry" : assembly?.kind;
-  const selectedBindingAssembly = assembly && isBindingAssemblyKind(bindingKind) &&
-    /^[1-9]\d*$/.test(assembly.itemId ?? "") && Number.isSafeInteger(Number(assembly.itemId))
-    ? { assemblyID: Number(assembly.itemId), label: assembly.name }
+  const itemID = Number(assembly?.itemId);
+  const bindingItemID = /^[1-9]\d*$/.test(assembly?.itemId ?? "") && Number.isSafeInteger(itemID)
+    ? itemID
     : null;
+  const selectedBindingAssembly = assembly && bindingItemID !== null && isBindingAssemblyKind(bindingKind)
+    ? { assemblyID: bindingItemID, assemblyKind: bindingKind, label: assembly.name } as const
+    : null;
+  const viewingNetworkNode = assembly?.kind === "network_node";
+  const scopeToBindingAssembly = !viewingNetworkNode &&
+    (!!assembly || !!assemblyInput(config, selection));
   const bindingShortcut = tab === "network"
     ? readNetworkBindingShortcut(selection, config.defaultTenant || "dev")
     : null;
@@ -1640,7 +1646,8 @@ function App({
                   assertWalletCurrent={assertTopologyWalletCurrent}
                   visible
                   disabled={!configured || !!busy || !canReachNetwork}
-                  selection={selectedBindingAssembly}
+                  assemblyScope={scopeToBindingAssembly ? selectedBindingAssembly : undefined}
+                  nodeScopeID={viewingNetworkNode ? bindingItemID : undefined}
                   bindingShortcut={bindingShortcut}
                   onBusyChange={setBusy}
                   onBindingConfirmed={refreshBindingTopology}

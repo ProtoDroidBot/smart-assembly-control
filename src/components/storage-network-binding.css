@@ -14,21 +14,77 @@
   gap: 12px;
 }
 
-.storage-binding-form label {
+.storage-binding-form {
+  position: relative;
+}
+
+.storage-binding-picker {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 7px;
   min-width: 0;
   color: var(--muted);
   font-size: 12px;
 }
 
-.storage-binding-form select {
+.storage-binding-picker-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   width: 100%;
   min-height: 40px;
-  padding: 8px;
+  padding: 8px 10px;
   border: 1px solid var(--line);
   color: #e4e8de;
   background: #141b14;
+  text-align: left;
+}
+
+.storage-binding-picker-trigger span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.storage-binding-picker-trigger::after {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 0 1px 1px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+
+.storage-binding-picker-options {
+  position: absolute;
+  z-index: 2;
+  inset-inline: 0;
+  max-height: min(18rem, 40vh);
+  overflow-y: auto;
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 4px;
+  border: 1px solid #3e4b3d;
+  color: #e4e8de;
+  background: #141b14;
+}
+
+.storage-binding-picker-options li {
+  padding: 9px 10px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.storage-binding-picker-options li[aria-selected="true"] {
+  color: var(--green);
+}
+
+.storage-binding-picker-options li[data-active="true"],
+.storage-binding-picker-options li:hover {
+  background: #303d2f;
 }
 
 .storage-binding-form small {
